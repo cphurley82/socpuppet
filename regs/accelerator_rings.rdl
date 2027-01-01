@@ -146,6 +146,7 @@ enum accelerator_error_source_e {
     LINK = 2 { desc = "The card's scale-up link."; };
     ENGINE = 3 { desc = "The card's tensor engine."; };
     FIRMWARE = 4 { desc = "The firmware itself."; };
+    SENSOR = 5 { desc = "One of the card's sensors: what it measures is past a limit, or it does not answer."; };
 };
 
 enum accelerator_error_severity_e {
@@ -192,7 +193,7 @@ reg accelerator_fatal_r {
 
 // How many errors of one source there have been, by severity.
 regfile accelerator_errors_rf {
-    desc = "How many errors the card has had since it was powered on or reset, counted by the frontend: a block for each source, `MEMORY` first, then `LINK`, `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card leaves them as they are.";
+    desc = "How many errors the card has had since it was powered on or reset, counted by the frontend: a block for each source, `MEMORY` first, then `LINK`, `ENGINE` and `FIRMWARE`, in the order of their numbers. `SENSOR`'s are in the telemetry page, in `SENSOR_ERRORS`. Disabling the card leaves them as they are.";
     reg {
         desc = "How many the card corrected.";
         field { sw = r; } VALUE[31:0] = 0;

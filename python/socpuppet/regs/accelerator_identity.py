@@ -59,6 +59,11 @@ INTERFACE_VERSION_SEVENTH = 7
 #: the identity's `RETIRED`, and, of an error's record, `CRASH` and `DUMP`,
 #: with the dump they tell of.
 INTERFACE_VERSION_EIGHTH = 8
+#: The eighth's, on every card, and telemetry: on a card whose `TELEMETRY` is
+#: not 0 the firmware looks at its sensors and keeps the telemetry page, the
+#: status `TOO_HOT`, and, of an error's record, the source `SENSOR` and its
+#: `READING`.
+INTERFACE_VERSION_NINTH = 9
 
 #: Which version of its firmware it runs, as the firmware numbers them.
 FIRMWARE_VERSION = 0x18

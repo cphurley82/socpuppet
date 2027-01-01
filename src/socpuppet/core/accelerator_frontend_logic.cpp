@@ -788,8 +788,11 @@ bool AcceleratorFrontendLogic::ReportError(std::uint32_t report) {
   const std::uint32_t severity =
       (report & ACCELERATOR_FRONTEND_REPORT_SEVERITY_MASK) >>
       ACCELERATOR_FRONTEND_REPORT_SEVERITY_SHIFT;
-  if (!straps_.reports_errors || source < 1 || source > errors_.size() ||
-      severity < 1 || severity > Counts{}.size()) {
+  const bool has_source =
+      (source >= 1 && source <= errors_.size()) ||
+      (telemetry_ && source == ACCELERATOR_FRONTEND_REPORT_SOURCE_SENSOR);
+  if (!straps_.reports_errors || !has_source || severity < 1 ||
+      severity > Counts{}.size()) {
     return false;
   }
   Count(source, severity);
@@ -799,7 +802,11 @@ bool AcceleratorFrontendLogic::ReportError(std::uint32_t report) {
 
 void AcceleratorFrontendLogic::Count(std::uint32_t source,
                                      std::uint32_t severity) {
-  ++errors_[source - 1][severity - 1];
+  if (telemetry_ && source == ACCELERATOR_FRONTEND_REPORT_SOURCE_SENSOR) {
+    telemetry_->CountAnError(severity);
+  } else {
+    ++errors_[source - 1][severity - 1];
+  }
   ++error_sequence_;
   if (severity != ACCELERATOR_FRONTEND_REPORT_SEVERITY_FATAL) return;
   fatal_ = source;

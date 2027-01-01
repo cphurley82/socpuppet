@@ -249,7 +249,7 @@ addrmap accelerator_frontend {
     } EVENT_INTERRUPT_ENABLE @ 0xB8;
 
     reg {
-        desc = "Reports an error: the frontend counts it in `ERRORS`, and gives it its number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state that `FATAL` says, and nothing is counted after it: of what the firmware writes then, only the record of this error is heard, which is one write of `EVENT_TAIL`, or of `EVENTS_LOST`. A source or a severity there is not is refused. Reads as zero.";
+        desc = "Reports an error: the frontend counts it in `ERRORS`, or in the telemetry page if its source is `SENSOR`, and gives it its number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state that `FATAL` says, and nothing is counted after it: of what the firmware writes then, only the record of this error is heard, which is one write of `EVENT_TAIL`, or of `EVENTS_LOST`. A source or a severity there is not is refused, and so is `SENSOR` on a card with no telemetry page. Reads as zero.";
         field { sw = w; encode = accelerator_error_source_e; desc = "Where it arose."; } SOURCE[7:0] = 0;
         field { sw = w; encode = accelerator_error_severity_e; desc = "How bad it is."; } SEVERITY[15:8] = 0;
     } REPORT @ 0xBC;

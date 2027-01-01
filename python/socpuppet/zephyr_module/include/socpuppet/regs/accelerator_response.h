@@ -116,6 +116,14 @@
  * unloaded. `DETAIL` is then `NOT_STARTED`.
  */
 #define ACCELERATOR_RESPONSE_STATUS_CRASHED              18U
+/*
+ * The card is past a critical limit of one of its sensors, and does no runs
+ * until it has cooled. An `EXECUTE` that was running ends so, and `DETAIL` is
+ * the step it had got to, or 0 if none had started. One that comes meanwhile
+ * is refused so, and `DETAIL` is then `NOT_STARTED`. Nothing it needs is
+ * lost: wait, and send it again.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_TOO_HOT              19U
 
 /*
  * A `LOAD`'s answer, or an `ACTIVATE`'s: the handle the program, or the
@@ -142,8 +150,8 @@
  */
 #define ACCELERATOR_RESPONSE_DETAIL_NO_ROOM_IN_WINDOW    3U
 /*
- * Of a `CRASHED`: the request was refused, for a crash before it, and nothing
- * of it was done.
+ * Of a `CRASHED`, for a crash before it, or a `TOO_HOT`: the request was
+ * refused, and nothing of it was done.
  */
 #define ACCELERATOR_RESPONSE_DETAIL_NOT_STARTED          4294967294U
 /* Of a `CRASHED`: the engine could not say which step it had got to. */

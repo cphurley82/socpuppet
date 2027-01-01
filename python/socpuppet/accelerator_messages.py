@@ -171,6 +171,9 @@ class Event(NamedTuple):
     #: the card wrote for it, or 0.
     crash: int = accelerator_event.ENGINE_CRASH_NONE
     dump: int = 0
+    #: Of a sensor's error, what it said, in thousandths of its unit, or None
+    #: if it said nothing.
+    reading: int | None = None
 
     def to_bytes(self) -> bytes:
         """The record as it goes in a slot of the event ring."""
@@ -191,7 +194,7 @@ class Event(NamedTuple):
                     (self.engine or 0)
                     | self.crash << accelerator_event.ENGINE_CRASH_SHIFT
                 ),
-                accelerator_event.DUMP: self.dump,
+                **self._last_word(),
             },
         )
 
@@ -226,7 +229,27 @@ class Event(NamedTuple):
                 else accelerator_event.ENGINE_CRASH_NONE
             ),
             dump=word(data, accelerator_event.DUMP) if is_an_engines else 0,
+            reading=(
+                _reading_of(word(data, accelerator_event.READING))
+                if source == accelerator_event.SOURCE_SENSOR
+                else None
+            ),
         )
+
+    def _last_word(self) -> dict[int, int]:
+        """The last word: a sensor's reading, or else a dump's length."""
+        if self.source != accelerator_event.SOURCE_SENSOR:
+            return {accelerator_event.DUMP: self.dump}
+        if self.reading is None:
+            return {accelerator_event.READING: accelerator_event.READING_NONE}
+        return {accelerator_event.READING: self.reading & 0xFFFF_FFFF}
+
+
+def _reading_of(written: int) -> int | None:
+    """A reading from its word in a record, which has a sign."""
+    if written == accelerator_event.READING_NONE:
+        return None
+    return written - (1 << 32) if written >> 31 else written
 
 
 class Identity(NamedTuple):

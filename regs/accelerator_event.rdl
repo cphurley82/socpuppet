@@ -47,7 +47,7 @@ addrmap accelerator_event {
     } SEVERITY @ 0x08;
 
     reg {
-        desc = "Where exactly, in the source's own terms. For `MEMORY`, bytes from the start of the card's memory. For `LINK`, the switch's port the link was on. For `ENGINE`, the step that failed or that the engine had got to, counted from 0. For `FIRMWARE`, a number of the firmware's own that is not 0.";
+        desc = "Where exactly, in the source's own terms. For `MEMORY`, bytes from the start of the card's memory. For `LINK`, the switch's port the link was on. For `ENGINE`, the step that failed or that the engine had got to, counted from 0. For `FIRMWARE`, a number of the firmware's own that is not 0. For `SENSOR`, the sensor's number.";
         field { sw = rw; encode = accelerator_event_where_e; } VALUE[31:0] = 0;
     } WHERE @ 0x0C;
 
@@ -70,6 +70,11 @@ addrmap accelerator_event {
 
     reg {
         desc = "Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump (regs/accelerator_dump.rdl) the card wrote for it, after the ring's last slot, or 0 for none.";
+        also = also_s'{
+            name: "READING",
+            what: "Of an error whose `SOURCE` is `SENSOR`, what the sensor said, a signed number in the units of its `KIND`.",
+            told: '{ also_told_s'{ name: "NONE", value: 0x80000000, what: "It said nothing, which is the error: it does not answer." } }
+        };
         field { sw = rw; } VALUE[31:0] = 0;
     } DUMP @ 0x1C;
 };

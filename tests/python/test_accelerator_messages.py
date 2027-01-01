@@ -37,6 +37,14 @@ NOBODYS = Event(
     severity=accelerator_event.SEVERITY_CORRECTED,
     where=0x1234,
 )
+TOO_COLD = Event(
+    sequence=10,
+    source=accelerator_event.SOURCE_SENSOR,
+    severity=accelerator_event.SEVERITY_CORRECTED,
+    where=2,
+    reading=-5000,
+)
+SILENT = TOO_COLD._replace(reading=None)
 ON_THE_CONTROL_CHANNEL = A_FAILED_RUN._replace(channel=0)
 AN_ACTIVATION = Response(
     id=9, status=accelerator_response.STATUS_OK, handle=3, engines=0b100
@@ -76,6 +84,8 @@ class TestARecordOfAnError:
             A_CRASH,
             A_RETIREMENT,
             NOBODYS,
+            TOO_COLD,
+            SILENT,
             ON_THE_CONTROL_CHANNEL,
         ],
     )
@@ -130,6 +140,33 @@ class TestTheRecordOfACrash:
         assert read == record._replace(
             crash=accelerator_event.ENGINE_CRASH_NONE, dump=0
         )
+
+    def test_has_no_reading(self):
+        # The word is a dump's length here.
+        record = A_CRASH._replace(reading=91_500)
+
+        assert Event.from_bytes(record.to_bytes()) == A_CRASH
+
+
+class TestTheRecordOfASensor:
+    def test_has_its_number_and_last_what_it_said(self):
+        words = struct.unpack("<7Ii", TOO_COLD.to_bytes())
+
+        assert words == (
+            10,
+            accelerator_event.SOURCE_SENSOR,
+            accelerator_event.SEVERITY_CORRECTED,
+            2,
+            0,
+            0,
+            0,
+            -5000,
+        )
+
+    def test_says_so_if_the_sensor_said_nothing(self):
+        *_, last = struct.unpack("<8I", SILENT.to_bytes())
+
+        assert last == accelerator_event.READING_NONE
 
 
 class TestTheAnswerToAnActivate:

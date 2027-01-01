@@ -418,6 +418,11 @@
 #define ACCELERATOR_FRONTEND_FATAL_ENGINE   3U
 /* The firmware itself. */
 #define ACCELERATOR_FRONTEND_FATAL_FIRMWARE 4U
+/*
+ * One of the card's sensors: what it measures is past a limit, or it does not
+ * answer.
+ */
+#define ACCELERATOR_FRONTEND_FATAL_SENSOR   5U
 
 /*
  * Where the error that `REPORT` is about to report was. The host reads it, as
@@ -432,12 +437,13 @@
 #define ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_EVENTS_READ (1U << 3U)
 
 /*
- * Reports an error: the frontend counts it in `ERRORS`, and gives it its
- * number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state
- * that `FATAL` says, and nothing is counted after it: of what the firmware
- * writes then, only the record of this error is heard, which is one write of
- * `EVENT_TAIL`, or of `EVENTS_LOST`. A source or a severity there is not is
- * refused. Reads as zero.
+ * Reports an error: the frontend counts it in `ERRORS`, or in the telemetry
+ * page if its source is `SENSOR`, and gives it its number, `ERROR_SEQUENCE`.
+ * One that is `FATAL` puts the card in the state that `FATAL` says, and
+ * nothing is counted after it: of what the firmware writes then, only the
+ * record of this error is heard, which is one write of `EVENT_TAIL`, or of
+ * `EVENTS_LOST`. A source or a severity there is not is refused, and so is
+ * `SENSOR` on a card with no telemetry page. Reads as zero.
  */
 #define ACCELERATOR_FRONTEND_REPORT                    0x0BCU
 /* Where it arose. */
@@ -453,6 +459,11 @@
 #define ACCELERATOR_FRONTEND_REPORT_SOURCE_ENGINE      3U
 /* The firmware itself. */
 #define ACCELERATOR_FRONTEND_REPORT_SOURCE_FIRMWARE    4U
+/*
+ * One of the card's sensors: what it measures is past a limit, or it does not
+ * answer.
+ */
+#define ACCELERATOR_FRONTEND_REPORT_SOURCE_SENSOR      5U
 /* How bad it is. */
 #define ACCELERATOR_FRONTEND_REPORT_SEVERITY_MASK      0x0000FF00U
 #define ACCELERATOR_FRONTEND_REPORT_SEVERITY_SHIFT     8U
@@ -469,8 +480,9 @@
 /*
  * How many errors the card has had since it was powered on or reset, counted
  * by the frontend: a block for each source, `MEMORY` first, then `LINK`,
- * `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card
- * leaves them as they are.
+ * `ENGINE` and `FIRMWARE`, in the order of their numbers. `SENSOR`'s are in
+ * the telemetry page, in `SENSOR_ERRORS`. Disabling the card leaves them as
+ * they are.
  */
 #define ACCELERATOR_FRONTEND_ERRORS        0x0C0U
 #define ACCELERATOR_FRONTEND_ERRORS_STRIDE 0x010U
