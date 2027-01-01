@@ -184,3 +184,29 @@ TEST_F(WhenAScriptWaitsWhileAheadOfTheClock,
   ASSERT_THAT(probed_, ::testing::SizeIs(2));
   EXPECT_EQ(probed_.back().Time(), latency + Microseconds(7));
 }
+
+class WhenAScriptAsksWhatTimeItIsWhileAheadOfTheClock
+    : public BusMasterContract<ScriptedRig> {};
+
+TEST_F(WhenAScriptAsksWhatTimeItIsWhileAheadOfTheClock,
+       ItIsToldWhereItHasGotToItself) {
+  const sc_core::sc_time latency = Microseconds(3);
+  Build({
+      .behavior = Behavior::kWriteToTheProbe,
+      .probe_latency = latency,
+      .quantum = Microseconds(50),
+  });
+  socpuppet::Picoseconds told{0};
+  platform_->ModuleAt<socpuppet::ScriptedBusMaster>("cpu").SetScript(
+      // The script's arguments are kept with it, and its captures are not.
+      [&told] {
+        return [](socpuppet::Picoseconds* into) -> socpuppet::Script {
+          co_await socpuppet::Write32(kProbeBase, 0);
+          *into = co_await socpuppet::Now{};
+        }(&told);
+      });
+
+  platform_->Run();
+
+  EXPECT_EQ(told, socpuppet::Picoseconds{3'000'000});
+}

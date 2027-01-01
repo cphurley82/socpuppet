@@ -105,6 +105,16 @@ def wait_irq(*, timeout: int | None = None) -> Operation:
     return Operation("wait_irq", (timeout,))
 
 
+def now() -> Operation:
+    """Ask for the simulated time, in the unit of `ns` and `us`.
+
+    It is the time as the operation is carried out, counted from the start of
+    the simulation, and it is sent back into the script. 🎭 It stands for the
+    timer that a CPU has.
+    """
+    return Operation("now")
+
+
 def to_native(yielded: object) -> tuple[str | int | bytes, ...]:
     """What the simulator needs to carry out something a script yielded.
 

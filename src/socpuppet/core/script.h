@@ -49,12 +49,17 @@ struct WaitIrq {
   std::optional<Picoseconds> timeout;
 };
 
-using Op = std::variant<Read32, Write32, Read, Write, Expect32, Wait, WaitIrq>;
+// Ask what the simulated time is, as the master sees it. A CPU has a timer
+// to read.
+struct Now {};
+
+using Op =
+    std::variant<Read32, Write32, Read, Write, Expect32, Wait, WaitIrq, Now>;
 
 // What carrying an op out gives back to the script: nothing for most, a
-// 32-bit value for a Read32, bytes for a Read.
-using Result =
-    std::variant<std::monostate, std::uint32_t, std::vector<std::uint8_t>>;
+// 32-bit value for a Read32, bytes for a Read, the time for a Now.
+using Result = std::variant<std::monostate, std::uint32_t,
+                            std::vector<std::uint8_t>, Picoseconds>;
 
 // A script for a bus master, written as a C++20 coroutine:
 //
@@ -86,8 +91,8 @@ class Script {
     void unhandled_exception() { std::terminate(); }
 
     // co_await <op>: remember the op and suspend. A read resumes with what
-    // the driver gave back, and the other ops resume with nothing. A read
-    // whose driver gave nothing back resumes with zero, or with no bytes.
+    // the driver gave back, as a Now does, and the other ops with nothing. A
+    // read whose driver gave nothing back resumes with zero, or with no bytes.
     struct Suspend {
       bool await_ready() const noexcept { return false; }
       void await_suspend(std::coroutine_handle<>) const noexcept {}
@@ -105,6 +110,13 @@ class Script {
         auto* bytes = std::get_if<std::vector<std::uint8_t>>(&promise.result);
         return bytes == nullptr ? std::vector<std::uint8_t>{}
                                 : std::move(*bytes);
+      }
+    };
+    struct AwaitTime : Suspend {
+      promise_type& promise;
+      Picoseconds await_resume() const noexcept {
+        const auto* time = std::get_if<Picoseconds>(&promise.result);
+        return time == nullptr ? Picoseconds{0} : *time;
       }
     };
     struct AwaitNothing : Suspend {
@@ -127,6 +139,10 @@ class Script {
     AwaitBytes await_transform(Read op) {
       pending = op;
       return AwaitBytes{{}, *this};
+    }
+    AwaitTime await_transform(Now op) {
+      pending = op;
+      return AwaitTime{{}, *this};
     }
     AwaitNothing await_transform(Write op) { return HandOver(std::move(op)); }
     AwaitNothing await_transform(Write32 op) { return HandOver(op); }

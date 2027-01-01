@@ -34,8 +34,11 @@ A script is a Python generator function. Each `yield` hands one operation to the
 | `sp.expect32(address, value)` | Reads, and stops the run with `sp.ExpectationFailed` if the value differs. |
 | `sp.wait(duration)` | Lets simulated time pass (`sp.ns(10)`, `sp.us(1)`). |
 | `sp.wait_irq()` | Waits until the `irq` input is high. With `timeout=`, it waits no longer than that, for a script that must look again every so often whatever interrupts: it cannot tell which ended the wait, and looks. |
+| `sp.now()` | Asks for the simulated time. It comes back as the result of the `yield`, a number in the unit of `sp.ns` and `sp.us`. |
 
 `sp.read64(address)` and `sp.write64(address, value)` are two 32-bit operations each, low half first, so they are handed over to with `yield from`: `value = yield from sp.read64(address)`.
+
+🎓 **`sp.now()` stands for a CPU's timer**, a counter that runs by itself: the real firmware asks its operating system how long it has been up, and that reads the timer. It is the only clock a script has. A wait for the interrupt may end early and does not say so, and a device may take time over an access, so a script that has to know how long something took asks before and after. It counts from the start of the simulation, and a reset of the master does not set it back.
 
 It has three ports: `socket` (the bus), and the inputs `irq` and `reset`.
 

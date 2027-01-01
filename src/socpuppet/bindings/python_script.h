@@ -14,6 +14,7 @@
 #include "socpuppet/bindings/python_bytes.h"
 #include "socpuppet/bindings/python_executor.h"
 #include "socpuppet/core/script.h"
+#include "socpuppet/core/time.h"
 
 namespace socpuppet {
 
@@ -60,11 +61,15 @@ class PythonScript {
     return op;
   }
 
-  // What the script is sent: a number, bytes, or None.
+  // What the script is sent: a number, bytes, or None. A time is a number, of
+  // picoseconds.
   static pybind11::object ToPython(const Result& given_back) {
     namespace py = pybind11;
     if (const auto* value = std::get_if<std::uint32_t>(&given_back)) {
       return py::int_(*value);
+    }
+    if (const auto* time = std::get_if<Picoseconds>(&given_back)) {
+      return py::int_(time->count());
     }
     if (const auto* bytes =
             std::get_if<std::vector<std::uint8_t>>(&given_back)) {
@@ -106,6 +111,7 @@ class PythonScript {
       if (native.size() < 2) return WaitIrq{};
       return WaitIrq{.timeout = Picoseconds{number(1)}};
     }
+    if (kind == "now") return Now{};
     throw std::invalid_argument(
         "socpuppet.ops produced an operation of unknown kind \"" + kind +
         "\".");

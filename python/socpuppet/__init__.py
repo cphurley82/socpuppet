@@ -96,6 +96,7 @@ from socpuppet.nvme_host import NvmeHost, NvmeNamespace
 from socpuppet.ops import (
     Steps,
     expect32,
+    now,
     read,
     read32,
     read64,
@@ -246,6 +247,7 @@ __all__ = [
     "Watchdog",
     "expect32",
     "ms",
+    "now",
     "ns",
     "place_onto_cores",
     "place_onto_machines",

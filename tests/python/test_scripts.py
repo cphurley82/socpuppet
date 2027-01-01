@@ -105,6 +105,24 @@ class TestWhenAScriptWaitsForAnInterruptThatDoesNotComeAWhile:
 
 
 @pytest.mark.platform
+class TestWhenAScriptAsksWhatTimeItIs:
+    def test_it_is_told_the_simulated_time_of_when_it_asks(self):
+        told = []
+
+        def script():
+            yield sp.wait(sp.ns(10))
+            told.append((yield sp.now()))
+            yield sp.wait(sp.us(3))
+            told.append((yield sp.now()))
+
+        platform = master_with_ram(script)
+
+        platform.run()
+
+        assert told == [sp.ns(10), sp.ns(10) + sp.us(3)]
+
+
+@pytest.mark.platform
 class TestWhenTheTimeARunWasGivenEndsAtAMomentWithMoreStillToCome:
     def test_the_run_ends_there_and_nothing_is_logged(self, capfd):
         def script():

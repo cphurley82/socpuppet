@@ -160,6 +160,14 @@ class ScriptedBusMaster : public sc_core::sc_module {
     return AfterAnOp();
   }
 
+  // The script's own time, which is ahead of the simulation's clock by as
+  // much as it has run ahead.
+  Outcome CarryOut(const Now&, Script& script) {
+    script.GiveBack(
+        ToPicoseconds(sc_core::sc_time_stamp() + lead_.get_local_time()));
+    return AfterAnOp();
+  }
+
   Outcome AfterAnOp() {
     return reset->read() ? Outcome::kInterruptedByReset : Outcome::kCarryOn;
   }
