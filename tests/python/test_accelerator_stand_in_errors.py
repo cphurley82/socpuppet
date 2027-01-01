@@ -234,11 +234,11 @@ ACKNOWLEDGES_ITS_LINK = sp.write32(
 )
 
 
-def going_down_at(moment, *, up_again):
+def going_down_at(moment, *, up_again, hangs=False):
     """Have a card's link go down, and come `up_again` or not, as its firmware
     is stopped: just after the first operation of a run that writes the tensor
     engine's register `moment`. The run waits for nobody, and the host stops
-    it a while later.
+    it a while later. Or its engine `hangs`, and no reset mends it.
 
     Returns the run's status and the records of the card's errors."""
     stopped, go_on, returned = [], [], []
@@ -265,6 +265,7 @@ def going_down_at(moment, *, up_again):
         events = EventHost(registers=card_registers(1), memory=EVENTS_AT)
         yield from events.enable()
         handle = yield from card.load(waiting_for_nobody())
+        board.cards[1].engines[0].broken = hangs
         job = yield from card.execute(handle, bytes(16), 16)
         while not stopped:
             yield sp.wait(sp.us(1))
@@ -291,7 +292,7 @@ def going_down_at(moment, *, up_again):
         errors=True,
     )
     board.platform.build()
-    board.platform.run_until(lambda: bool(returned), timeout=sp.ms(100))
+    board.platform.run_until(lambda: bool(returned), timeout=sp.ms(200))
     return returned[0]
 
 
@@ -316,6 +317,14 @@ class TestWhenItsLinkGoesDownAndNoRunFailsByIt:
 
         assert status == accelerator_response.STATUS_ABORTED
         assert records == [self.LINK_ERROR]
+
+    def test_a_run_whose_engine_had_crashed_is_not_said_to_be_hit_by_it(self):
+        status, records = going_down_at(
+            tensor_engine.RESET, up_again=False, hangs=True
+        )
+
+        assert status == accelerator_response.STATUS_CRASHED
+        assert self.LINK_ERROR in records
 
 
 def going_down_and_up_as_it_looks():
