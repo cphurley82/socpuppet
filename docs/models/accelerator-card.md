@@ -60,7 +60,7 @@ How to read it: the host is at the top and the card's own computer beneath it. T
 - A card described with `engines=n`, up to 16, has so many tensor engines, all on the one memory and the one port. The picture has one ([several engines](#several-engines)).
 - The [scale-up port](scale-up-port.md) is the card's end of a [scale-up link](scale-up-link.md) to other cards: the tensor engine reaches their memory through it, and they a window of this card's. It is on every card, and joined to a switch only on a board that asks for one (`scale_up=True`). A **board** is the description of a whole machine to simulate, which SoCs it has and how they are joined, and a Python function writes one: here `accelerator`.
 - The [scale-up forwarder](scale-up-forwarder.md) is only on a card described with `neighbours=n`: links straight to n other cards, with no switch, and what arrives for another card sent on in hardware. The picture leaves it out. The host reaches its registers, and the firmware does not know of it.
-- The card's memory is RAM the host never sees. Its BAR0 is registers alone, 4 KiB of them (and 2 KiB more on a card with a forwarder), and everything the host sends crosses by DMA.
+- The card's memory is RAM the host never sees. Its BAR0 is registers alone, 4 KiB of them (4 KiB more on a card with [telemetry](#telemetry), and 2 KiB more on a card with a forwarder), and everything the host sends crosses by DMA.
 - The frontend also holds the card's straps (🎓 what a real card's firmware reads from fuses and pins set when it is made): its serial number, how much memory it has and how many engines. The board sets them, and the firmware reads them as it starts, so one firmware image runs on a card of any size.
 
 🎭 Where there is no CPU, a Python script stands in for the firmware: `scripted_firmware()`, from `socpuppet.boards.accelerator`. It does what the Zephyr firmware does, section for section, and the two are held to the same contract.
@@ -774,7 +774,9 @@ A host may **activate** a loaded program: have the card set an idle engine aside
 
 ### Telemetry
 
-🚧 Not built yet: a card that says how hot it is and how much power it draws, warns its host past a limit, and stops work before it burns. [The card's telemetry](card-telemetry.md) is a draft of the contract, to be argued with first.
+A card described with `errors=True, telemetry=True` has 🎭 **sensors**, stand-ins for the small chips that measure, for three temperatures and the power it draws, on an I2C bus of its CPU's. 🧵 `card.sensors.engines.celsius = 96.0` is how its engines get hot. Its frontend has a page of registers where the card's firmware is to write what they say, for the host to read.
+
+🚧 No firmware looks at them yet: a card that warns its host past a limit, and stops work before it burns, is what comes next. [The card's telemetry](card-telemetry.md) is the contract, a draft to be argued with first.
 
 ## Test it
 

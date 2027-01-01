@@ -33,6 +33,7 @@ from socpuppet.components import (
     AcceleratorFrontend,
     BusIsolator,
     DmaEngine,
+    I2cController,
     Memory,
     MemoryErrorLog,
     PcieEndpoint,
@@ -44,6 +45,7 @@ from socpuppet.components import (
     TensorEngine,
     TensorOperation,
 )
+from socpuppet.i2c import PowerMeter, TemperatureSensor
 from socpuppet.placed import (
     Placed,
     PlacedMemoryErrorLog,
@@ -62,10 +64,6 @@ DEVICE_ID = 0xACC0
 #: interface. It is the class Qualcomm's Cloud AI 100 says it is.
 ACCELERATOR_CLASS = 0x12_00_00
 
-#: Where the host finds a forwarder's registers in the card's BAR0, on a
-#: card that has one: after the frontend's.
-FORWARDER_OFFSET = AcceleratorFrontend.BAR0_SIZE
-
 # ---- The card's own address map: what its CPU sees.
 #: Which of the interrupt controller's sources each device's line goes to.
 FRONTEND_SOURCE = 1
@@ -80,6 +78,9 @@ MEMORY_ERRORS_SOURCE = 6
 #: Engine 1's, on a card with more than one. Those of the engines after it
 #: follow, up to 21.
 SECOND_ENGINE_SOURCE = 7
+#: The I2C controller's for the bus its sensors are on, on a card with
+#: telemetry: after the last engine's.
+SENSORS_SOURCE = 22
 #: The registers of the frontend, the DMA engine, the tensor engine and the
 #: scale-up port.
 FRONTEND_BASE = 0x1001_0000
@@ -90,8 +91,10 @@ PORT_BASE = 0x1004_0000
 #: most engines there is room for before the scale-up port's: 16.
 ENGINE_STRIDE = 0x1000
 MOST_ENGINES = (PORT_BASE - ENGINE_BASE) // ENGINE_STRIDE
+#: The I2C controller for the bus its sensors are on, on a card with
+#: telemetry.
+SENSORS_BASE = 0x1005_0000
 #: The log of its memory's errors, on a card that reports its errors.
-#: 0x1005_0000 is free.
 MEMORY_ERRORS_BASE = 0x1006_0000
 #: The card's memory, for its programs, their weights and their tensors:
 #: 16 MiB unless the board says otherwise, and up to the top of the CPU's
@@ -99,6 +102,29 @@ MEMORY_ERRORS_BASE = 0x1006_0000
 MEMORY_BASE = 0x4000_0000
 MEMORY_SIZE = 16 * 1024 * 1024
 MOST_MEMORY = (1 << 32) - MEMORY_BASE
+
+# ---- Where each sensor is on the card's I2C bus. 🎓 A chip's maker fixes
+# ---- most of its address, and pins on the chip the rest: these are the
+# ---- first ones each kind of chip can have.
+BOARD_SENSOR, ENGINES_SENSOR, MEMORY_SENSOR = 0x48, 0x49, 0x4A
+POWER_SENSOR = 0x40
+
+
+class CardSensors(NamedTuple):
+    """🎭 A card's sensors, in the order of their numbers, from 0.
+
+    🧵 Each says what it is told to: `sensors.engines.celsius = 96.0`, and
+    the engines are hot. One whose `answers` is False is broken.
+    """
+
+    #: The temperature of the circuit board.
+    board: TemperatureSensor
+    #: The temperature of the chip, where its engines are.
+    engines: TemperatureSensor
+    #: The temperature of the memory chips.
+    memory: TemperatureSensor
+    #: The power the whole card draws.
+    power: PowerMeter
 
 
 class AcceleratorCard(NamedTuple):
@@ -141,6 +167,10 @@ class AcceleratorCard(NamedTuple):
     #: 🎭 The log of its memory's errors, on a card that reports them: 🧵
     #: `memory_errors.inject(address, corrected=...)` is how it has one.
     memory_errors: PlacedMemoryErrorLog | None = None
+    #: 🎭 Its sensors, on a card with telemetry, and the controller of the I2C
+    #: bus they are on.
+    sensors: CardSensors | None = None
+    i2c: Placed | None = None
 
     @property
     def engine(self) -> PlacedTensorEngine:
@@ -283,6 +313,7 @@ def add_accelerator_function(
     channels: int = 0,
     errors: bool = False,
     engines: int = 1,
+    telemetry: bool = False,
 ) -> AcceleratorCard:
     """Describe an accelerator card with no PCIe around it: a function.
 
@@ -312,7 +343,7 @@ def add_accelerator_function(
 
     With `neighbours`, the card has a `ScaleUpForwarder` with a link to
     each of so many neighbours, between its scale-up port and them. Its
-    registers are at `FORWARDER_OFFSET` of BAR0, and the frontend's say so.
+    registers are in BAR0 after the frontend's, which say where.
 
     With `channels`, the card has so many data channels beside its control
     channel, up to `AcceleratorFrontend.MOST_CHANNELS`: a pair of rings each,
@@ -330,6 +361,12 @@ def add_accelerator_function(
     all on its one memory and its one scale-up port. The frontend tells its
     firmware how many. 🚧 No firmware uses any but the first yet
     (docs/models/card-engines.md).
+
+    With `telemetry`, the card has 🎭 sensors for three temperatures and for
+    the power it draws (`card.sensors`), on an I2C bus of its CPU's, and its
+    frontend has a page where the host reads what they say
+    (docs/models/card-telemetry.md). Such a card reports its `errors` too.
+    🚧 No firmware looks at them yet.
     """
     if not 1 <= engines <= MOST_ENGINES:
         raise ValueError(
@@ -360,16 +397,19 @@ def add_accelerator_function(
         )
     place = platform if group is None else group
     bus = place.add("bus", Router())
+    # Where the frontend's registers end in BAR0, a forwarder's start.
+    registers_end = AcceleratorFrontend.bar0_size_with(telemetry=telemetry)
     frontend = place.add(
         "frontend",
         AcceleratorFrontend(
             serial_number=serial_number,
             memory_size=memory_size,
-            forwarder_offset=FORWARDER_OFFSET if neighbours else 0,
+            forwarder_offset=registers_end if neighbours else 0,
             boots_from_host=boot is from_host,
             channels=channels,
             errors=errors,
             engines=engines,
+            telemetry=telemetry,
         ),
     )
     dma = place.add("dma", DmaEngine())
@@ -384,6 +424,7 @@ def add_accelerator_function(
         if errors
         else None
     )
+    sensors, i2c = _add_sensors(place) if telemetry else (None, None)
     cpu_kit = None
     boot_flash = None
     if firmware is None:
@@ -398,6 +439,8 @@ def add_accelerator_function(
             sources[engine_source(number)] = engine.irq
         if memory_errors is not None:
             sources[MEMORY_ERRORS_SOURCE] = memory_errors.irq
+        if i2c is not None:
+            sources[SENSORS_SOURCE] = i2c.irq
         cpu, cpu_kit = add_cpu_kit(
             platform,
             place,
@@ -432,6 +475,11 @@ def add_accelerator_function(
     if memory_errors is not None:
         platform.connect(frontend.card_reset, memory_errors.reset)
         bus.map(memory_errors.cpu, base=MEMORY_ERRORS_BASE)
+    if i2c is not None:
+        bus.map(i2c.cpu, base=SENSORS_BASE)
+        # The controller is in the card's chip. Its sensors are chips of
+        # their own, which the chip's reset does not reach.
+        platform.connect(frontend.card_reset, i2c.reset)
     # Nothing the old firmware was still doing may reach a block that has
     # been reset already: the reset takes the CPU off its bus.
     isolator = place.add("isolator", BusIsolator())
@@ -453,7 +501,7 @@ def add_accelerator_function(
     platform.connect(port.local, bus.add_input())
     _connect_engines_to_the_port(platform, place, placed_engines, port)
     forwarder = None
-    bar0, bar0_size = frontend.bar0, AcceleratorFrontend.BAR0_SIZE
+    bar0, bar0_size = frontend.bar0, registers_end
     if neighbours:
         # The port meets the forwarder's port 0 as it would a switch's.
         forwarder = place.add(
@@ -464,9 +512,9 @@ def add_accelerator_function(
         platform.connect(frontend.card_reset, forwarder.reset)
         registers = place.add("bar0", Router())
         registers.map(frontend.bar0, base=0)
-        registers.map(forwarder.host, base=FORWARDER_OFFSET)
+        registers.map(forwarder.host, base=registers_end)
         bar0 = registers.target
-        bar0_size = FORWARDER_OFFSET + ScaleUpForwarder.mapped_size
+        bar0_size = registers_end + ScaleUpForwarder.mapped_size
     return AcceleratorCard(
         cpu=cpu,
         bus=bus,
@@ -483,7 +531,24 @@ def add_accelerator_function(
         channels=channels,
         errors=errors,
         memory_errors=memory_errors,
+        sensors=sensors,
+        i2c=i2c,
     )
+
+
+def _add_sensors(place: Platform | Group) -> tuple[CardSensors, Placed]:
+    """🎭 A card's sensors, and the controller of the I2C bus they are on."""
+    sensors = CardSensors(
+        board=TemperatureSensor(),
+        engines=TemperatureSensor(),
+        memory=TemperatureSensor(),
+        power=PowerMeter(),
+    )
+    addresses = (BOARD_SENSOR, ENGINES_SENSOR, MEMORY_SENSOR, POWER_SENSOR)
+    controller = I2cController(
+        devices=dict(zip(addresses, sensors, strict=True))
+    )
+    return sensors, place.add("i2c", controller)
 
 
 def _connect_engines_to_the_port(
@@ -558,6 +623,7 @@ def add_accelerator_behind_an_endpoint(
     channels: int = 0,
     errors: bool = False,
     engines: int = 1,
+    telemetry: bool = False,
 ) -> AcceleratorCard:
     """`add_accelerator_function` with a PCIe endpoint around it, on no link.
 
@@ -579,6 +645,7 @@ def add_accelerator_behind_an_endpoint(
         channels=channels,
         errors=errors,
         engines=engines,
+        telemetry=telemetry,
     )
     place = platform if group is None else group
     endpoint = place.add(
@@ -610,6 +677,7 @@ def add_accelerator(
     channels: int = 0,
     errors: bool = False,
     engines: int = 1,
+    telemetry: bool = False,
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
 
@@ -633,6 +701,7 @@ def add_accelerator(
         channels=channels,
         errors=errors,
         engines=engines,
+        telemetry=telemetry,
     )
     assert card.endpoint is not None
     connect_the_link(platform, root_complex, card.endpoint, device=device)

@@ -1,6 +1,6 @@
 # The accelerator card's telemetry
 
-🚧 **Little of this is built**: the registers, and nothing that fills them in ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Only the hardware of this is built**: the registers, and the sensors on their bus. No firmware looks at them yet, and no host reads what it would say ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 ## What it stands for
 
@@ -56,7 +56,7 @@ How to read it: from left to right. The way through the green telemetry page is 
 
 ### What does the measuring
 
-The card has an **I2C** bus, the two wires on which boards have their small slow chips, and a sensor is a chip on it. The [controller](i2c-controller.md) is in the build already. 🎭 The sensors are stand-ins written in 🧵 Python, which the controller takes today (`sp.I2cController(devices={address: device})`), and each has a number that you set:
+The card has an **I2C** bus, the two wires on which boards have their small slow chips, and a sensor is a chip on it. The [controller](i2c-controller.md) was in the build already. ✅ 🎭 The sensors are stand-ins written in 🧵 Python, [a temperature sensor and a power meter](i2c-controller.md#python-on-the-bus), and each has a number that you set:
 
 ```text
 board.card.sensors.engines.celsius = 96.0       # 🧵 and now it is hot
@@ -74,7 +74,9 @@ What was looked for, before proposing to write anything:
 | RISC-V VP, an open SystemC platform | A "simple sensor" that makes up data to show interrupts with |
 | Zephyr, which the card's firmware is built on | **Drivers**, under Apache-2.0, for the chips themselves: `lm75` for a temperature sensor that several makers have sold for decades, and `ina2xx` for a family of power meters |
 
-So the controller, the bus and the drivers can all be borrowed. What is left to write is two small Python classes that answer as such chips do, from their public datasheets, as `socpuppet.i2c.Ram` answers as a memory chip does. A sensor that does not answer comes for free: the bus has a word for that.
+So the controller, the bus and the drivers are all borrowed. What was left to write is two small Python classes that answer as such chips do, from their public datasheets, as `socpuppet.i2c.Ram` answers as a memory chip does. A sensor that does not answer came for free: the bus has a word for that.
+
+A card described with `telemetry=True` has them.
 
 *Turned down*, and worth a second opinion: **a register block of our own**, like the [memory error log](memory-error-log.md), with a word for each sensor. It is less to build, it is quick to read, and a real chip has its own temperature in a register. But it would need a driver of ours in Zephyr, and it would teach nobody anything about sensors.
 
@@ -199,6 +201,11 @@ Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one su
 
 💡 The watchdog is fed by the loop, as before, and knows nothing of sensors. A stuck bus is a `FAULT` and no hang.
 
+⚠️ Two things about Zephyr's drivers, for the piece that uses them:
+
+- **They would touch the bus before the firmware can ask.** The board's devicetree has the bus and the sensors, because one image runs on every card, and a Zephyr driver sets its chip up before `main`. On a card with no sensors nothing is there to be set up. Zephyr's `zephyr,deferred-init` property leaves it until the firmware calls `device_init`, which it does once it has read `CONTROL.TELEMETRY`.
+- **A chip that is silent as its driver sets it up stays lost.** Zephyr marks a device as initialized whether or not that worked, and refuses to do it a second time. So a sensor that answers later is not seen by its driver, and a power meter that lost its calibration, which the driver writes only then, reads 0 W. The firmware has to notice both, or the page has to say that such a sensor stays at `FAULT` until the card is reset.
+
 ## What the kernel's driver has to do
 
 The driver registers the card with hwmon, and hwmon makes the files, in `/sys/class/hwmon/hwmon0` or whichever number is free. They have the kernel's own names and units, so `sensors`, the command most Linux systems have for this, shows the card without having heard of it.
@@ -277,7 +284,7 @@ Each piece builds and is tested without the next.
 
 | | What | What its tests can say |
 |---|---|---|
-| 1 | **The contract, the words and the hardware**: this page agreed, the registers in `regs/`, the frontend's second page, and the bus with 🎭 its two kinds of sensor on the card, for `telemetry=True` | What each side may read and write in the page, that a reset clears it and a death does not; and that Zephyr's own `lm75` and `ina2xx` drivers read the sensors, which says that they answer as such chips do |
+| 1 | **The contract, the words and the hardware**: this page agreed; ✅ the registers in `regs/`, the frontend's second page, and the bus with 🎭 its two kinds of sensor on the card, for `telemetry=True`; 🚧 the [new words in the messages](#the-new-words-in-the-messages) | What each side may read and write in the page, that a reset clears it and a death does not; and that Zephyr's own `lm75` and `ina2xx` drivers read the sensors, which says that they answer as such chips do |
 | 2 | **The stand-in**, and the suite both firmwares are held to | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do): crossings, the hysteresis, a sensor that is silent, a stuck bus, a limit out of range, runs stopped and refused |
 | 3 | **The runtime** | `card.telemetry()`, `card.set_warning()`, `sp.CardTooHot`, limits that come back after a reset, a model on four cards when one is too hot |
 | 4 | **The Zephyr firmware** | The same suite again; and that a load, a run and an abort take no longer while the bus is stuck |

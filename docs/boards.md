@@ -433,6 +433,7 @@ The fourth board is `socpuppet_accelerator`: the control CPU of an AI accelerato
 | 🎭 [Tensor engine](models/tensor-engine.md) | `0x1003_0000`, PLIC source 3 | `socpuppet,tensor-engine` |
 | 🎭 Its other tensor engines, on a card described with `engines=n`: engine 1 and up | engine n at `0x1003_0000` plus n times `0x1000`, PLIC source 6 + n | `socpuppet,tensor-engine` |
 | [Scale-up port](models/scale-up-port.md) | `0x1004_0000`, PLIC source 4 | `socpuppet,scale-up-port` |
+| [I2C controller](models/i2c-controller.md), on a card described with `telemetry=True`, and on its bus 🎭 its [sensors](models/card-telemetry.md#what-does-the-measuring): three for temperatures, at `0x48`, `0x49` and `0x4A`, and a power meter at `0x40` | `0x1005_0000`, PLIC source 22 | `sifive,i2c0`, `lm75`, `ti,ina226` |
 | 🎭 [Memory error log](models/memory-error-log.md), on a card described with `errors=True` | `0x1006_0000`, PLIC source 6 | `socpuppet,memory-error-log` |
 
 The machine timer, the PLIC, the UART and the system controller are where the SSD's are, and the watchdog too but for its interrupt, PLIC source 5. 💡 One image runs on every card. The devicetree has every device that a card may have, and what this card has not got, the firmware reads in the frontend and leaves alone. The firmware is [`firmware/accelerator`](../firmware/accelerator/README.md):

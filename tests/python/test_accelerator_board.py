@@ -40,6 +40,7 @@ from socpuppet.pcie_host import PcieFunction
 from socpuppet.regs import (
     accelerator_frontend,
     accelerator_rings,
+    accelerator_telemetry,
     memory_error_log,
 )
 from wiring import what_drives
@@ -323,11 +324,15 @@ class TestTheZephyrBoardForTheCard:
             ACCELERATOR_BOARD / "socpuppet_accelerator.dts"
         ).read_text() == printed
 
-    def test_its_frontend_has_the_registers_of_the_most_channels_a_card_has(
+    def test_its_frontend_has_the_registers_of_the_most_channels_and_sensors(
         self,
     ):
-        # One image runs on a card with any number of them.
-        assert bytes_of_registers("card_frontend") == accelerator_frontend.SIZE
+        # One image runs on a card with any number of channels, and with
+        # sensors or without.
+        assert (
+            bytes_of_registers("card_frontend")
+            == accelerator_frontend.SIZE + accelerator_telemetry.SIZE
+        )
 
     def test_it_has_as_many_engines_as_the_biggest_card(self):
         # One image runs on a card with any number of them, too.

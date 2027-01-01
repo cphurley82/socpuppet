@@ -109,7 +109,7 @@ Each port counts what it sent out: reads, writes and atomics, and the bytes they
 
 ### The registers
 
-They are in the card's BAR0 (the piece of the host's address map its PCIe function's registers sit in), after the [frontend's](accelerator-frontend.md#the-hosts-registers). The frontend's `FORWARDER` register says how far in, `0x1000` on this card, and reads zero on a card with no forwarder.
+They are in the card's BAR0 (the piece of the host's address map its PCIe function's registers sit in), after the [frontend's](accelerator-frontend.md#the-hosts-registers). The frontend's `FORWARDER` register says how far in: `0x1000`, or `0x2000` on a card with [telemetry](accelerator-card.md#telemetry), whose page of registers comes first. It reads zero on a card with no forwarder.
 
 <!-- regs:scale_up_forwarder start -->
 

@@ -178,9 +178,12 @@ class AcceleratorFrontend(Component):
     @property
     def bar0_size(self) -> int:
         """The bytes of `bar0`: the host's registers, and a telemetry page."""
-        return self.BAR0_SIZE + (
-            accelerator_telemetry.SIZE if self.telemetry else 0
-        )
+        return self.bar0_size_with(telemetry=self.telemetry)
+
+    @classmethod
+    def bar0_size_with(cls, *, telemetry: bool) -> int:
+        """What `bar0_size` is on a card with `telemetry`, or without."""
+        return cls.BAR0_SIZE + (accelerator_telemetry.SIZE if telemetry else 0)
 
     @property
     def _cpu_size(self) -> int:
@@ -190,8 +193,19 @@ class AcceleratorFrontend(Component):
         page is after the last channel a card could have.
         """
         if self.telemetry:
-            return accelerator_frontend.SIZE + accelerator_telemetry.SIZE
+            return self._cpu_size_in_the_devicetree
         return (1 + self.channels) * accelerator_frontend.CHANNEL_STRIDE
+
+    @property
+    def _cpu_size_in_the_devicetree(self) -> int:
+        """The bytes of the CPU's register block as one firmware image sees it.
+
+        They are those of every channel a card could have, then the telemetry
+        page if this one has it.
+        """
+        return accelerator_frontend.SIZE + (
+            accelerator_telemetry.SIZE if self.telemetry else 0
+        )
 
     @override
     def size_at(self, port: str) -> int | None:
@@ -205,13 +219,14 @@ class AcceleratorFrontend(Component):
         # register block. A host finds the other one by scanning its PCIe
         # bus. It has the registers of every channel a card could have,
         # because one firmware image is for a card with any number of them:
-        # how many there are it reads in CHANNELS.
+        # how many there are it reads in CHANNELS. A telemetry page is after
+        # those.
         cpu = reached.get("cpu")
         if cpu is None:
             return None
         return DeviceNode(
             "accelerator-frontend",
-            ((cpu.address, accelerator_frontend.SIZE),),
+            ((cpu.address, self._cpu_size_in_the_devicetree),),
             ('compatible = "socpuppet,accelerator-frontend";',),
         )
 

@@ -35,6 +35,12 @@
 		};
 	};
 
+	card_i2c_clock: card_i2c_clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <50000000>;
+	};
+
 	card_sram: memory@20000000 {
 		device_type = "memory";
 		reg = <0x0 0x20000000 0x0 0x40000>;
@@ -90,7 +96,7 @@
 
 		card_frontend: accelerator-frontend@10010000 {
 			compatible = "socpuppet,accelerator-frontend";
-			reg = <0x0 0x10010000 0x0 0x1000>;
+			reg = <0x0 0x10010000 0x0 0x2000>;
 			interrupts-extended = <&card_plic 1 1>;
 		};
 
@@ -200,6 +206,34 @@
 			compatible = "socpuppet,scale-up-port";
 			reg = <0x0 0x10040000 0x0 0x40>;
 			interrupts-extended = <&card_plic 4 1>;
+		};
+
+		card_i2c: i2c@10050000 {
+			compatible = "sifive,i2c0";
+			reg = <0x0 0x10050000 0x0 0x1000>;
+			clocks = <&card_i2c_clock>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clock-frequency = <100000>;
+			interrupts-extended = <&card_plic 22 1>;
+			card_i2c_40: power-monitor@40 {
+				compatible = "ti,ina226";
+				reg = <0x40>;
+				rshunt-micro-ohms = <2000>;
+				current-lsb-microamps = <1250>;
+			};
+			card_i2c_48: temperature-sensor@48 {
+				compatible = "lm75";
+				reg = <0x48>;
+			};
+			card_i2c_49: temperature-sensor@49 {
+				compatible = "lm75";
+				reg = <0x49>;
+			};
+			card_i2c_4a: temperature-sensor@4a {
+				compatible = "lm75";
+				reg = <0x4a>;
+			};
 		};
 
 		card_memory_errors: memory-error-log@10060000 {
