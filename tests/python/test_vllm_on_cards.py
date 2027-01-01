@@ -339,7 +339,7 @@ def test_a_fault_between_two_requests_is_mended_and_both_have_the_cpus_tokens(
 
 @FIRMWARES
 @FAULTS
-def test_a_fault_in_the_middle_of_a_request_is_mended_and_its_tokens_run_again(
+def test_a_fault_in_the_middle_of_a_request_is_mended_and_the_runs_done_again_are_counted(
     blade, cards_run, fault, record_property
 ):
     with (
@@ -370,7 +370,12 @@ def test_a_fault_in_the_middle_of_a_request_is_mended_and_its_tokens_run_again(
     # crossed: two runs cut short can have sent a whole run's between them.
     assert before["ran_again"] == [0] * CARDS
     (each_rank,) = set(answered["ran_again"])
-    assert each_rank >= 1
+    if fault is reset_the_card:
+        assert each_rank >= 1
+    # 💡 A link is mended before the next run, or not, as the machine has it:
+    # the workers are processes of their own, which nothing here can hold in
+    # the middle of a step. If it is, no run was cut short and none is done
+    # again. test_vllm_rank.py has a link go down in a run for certain.
     sent_again = runs_sent_again(*sent, before, IN_SEVERAL_RUNS)
     assert 0 <= sent_again - each_rank <= 1
 
@@ -426,9 +431,9 @@ def asked_with_a_fault_in_the_middle(
     And how many writes the cards sent for each of the two.
 
     💡 With the prompt in several runs, an eighth of the way is in its
-    second, and they come one straight after another, so the fault cuts
-    a run short. Between two steps a link can go down and be mended
-    before the next run, which loses nothing. Of whole contexts, a run a
+    second, and they come one straight after another, so the fault most
+    often cuts a run short. Between two steps a link can go down and be
+    mended before the next run, which loses nothing. Of whole contexts, a run a
     token, an eighth of the way is the end of the first run.
 
     With `prompts`, those are asked, at once, and the answers are then a
