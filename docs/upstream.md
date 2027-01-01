@@ -2244,6 +2244,20 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: missing feature.
 - **When it lands**: a smaller model can be tried for the grid's tests.
 
+## Triton
+
+[triton-lang/triton-cpu](https://github.com/triton-lang/triton-cpu), 3.8.0+cpu, brought by vLLM's build for the CPU (the `vllm` group in `pyproject.toml`). The compiler of the kernels plain vLLM runs on the CPU, which the vLLM tests hold the cards' answers to. MIT.
+
+### Its cache gives one environment a kernel that only another can load
+
+- **Where**: `python/triton/runtime/cache.py`, `get_cache_key` and `triton_key`, and `python/triton/backends/cpu/build.py`, `_build_cpu_shared_object` and `compile_launcher_from_src`.
+- **What is wrong**: a kernel for the CPU is a shared library, and the full path of the package's own `triton/_C` is written into it (`-Wl,-rpath`). One that takes a logarithm or the like needs `libsleef.so.3` from there, as the kernel vLLM samples with does. The key it is kept under is of Triton's version and sources, the kernel's source and the options, and has no path in it; the launcher's is of its source alone. So two virtual environments with the same Triton share the kernels in `~/.triton/cache`, and once the one that compiled them is deleted or moved, the other finds them, and cannot load one of that kind. Nothing compiles it again.
+- **How to see it**: serve a prompt with plain vLLM on the CPU from one virtual environment, delete it, and serve one from another: `OSError: libsleef.so.3: cannot open shared object file: No such file or directory`. `readelf -d ~/.triton/cache/*/*.so` shows the first one's path as the `RUNPATH`.
+- **What we do**: the vLLM tests set `TRITON_CACHE_DIR` to `build/triton-cache`, so each checkout keeps its own (`its_environment` in `tests/python/vllm_serving.py`, held by `tests/python/test_triton_cache.py`).
+- **Upstream fix**: put the library directories in the key of whatever is linked with them. Or leave the path out of the kernel, and load `libsleef` from the package before the kernel, which keeps the cache shared.
+- **Kind**: bug.
+- **When it lands**: the variable can go from the tests, and `build/triton-cache` with it.
+
 ## transformers
 
 [huggingface/transformers](https://github.com/huggingface/transformers), 5.25.1, pinned in `pyproject.toml` (the `pytorch` group). Hugging Face's library of models: its Llama is the model `socpuppet.llama` compiles for the cards, and its `StaticCache` the key-value cache they keep ([PyTorch on the cards](torch-backend.md)). Apache-2.0.
