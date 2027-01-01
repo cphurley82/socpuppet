@@ -83,6 +83,27 @@ class TestWhenTheRuntimeResetsACardSomeoneElseHadReset:
         assert driver.enables == 0
 
 
+class TestWhenACardDidNotStartAgain:
+    """It may the next time, so whoever asks for that is let."""
+
+    @pytest.mark.parametrize("then", [sp.Card.recover, sp.Card.reset])
+    @pytest.mark.parametrize("first", [sp.Card.recover, sp.Card.reset])
+    def test_it_can_be_started_again_later(self, first, then):
+        driver = DriverOfACardThatDoesNotStartAtFirst()
+        card = sp.Card(driver)
+
+        def steps():
+            driver.enabled_now = False  # someone else resets it
+            with pytest.raises(TimeoutError):
+                yield from first(card)
+            yield from then(card)
+            return (yield from card.was_reset())
+
+        was_reset = play(steps(), nothing_on_the_bus)
+
+        assert not was_reset
+
+
 class TestWhenTheRuntimeEnablesACardThatBootsItself:
     def test_the_only_boot_register_it_reaches_is_the_stage_once(self):
         driver = PcieCardDriver(
@@ -591,3 +612,25 @@ class EnablingDriver:
     def reset(self):
         yield from ()
         self.enabled_now = True
+
+
+class DriverOfACardThatDoesNotStartAtFirst(EnablingDriver):
+    """🎭 The driver of a card that is not ready in time, the first time that
+    it is enabled or reset."""
+
+    def __init__(self):
+        super().__init__()
+        self._has_failed = False
+
+    def enable(self):
+        self._fail_the_first_time()
+        yield from super().enable()
+
+    def reset(self):
+        self._fail_the_first_time()
+        yield from super().reset()
+
+    def _fail_the_first_time(self):
+        if not self._has_failed:
+            self._has_failed = True
+            raise TimeoutError("The card is not ready.")
