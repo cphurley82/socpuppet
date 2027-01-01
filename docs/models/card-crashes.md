@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. It takes a dump apart, and gives the card no room for one yet. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -314,10 +314,10 @@ Three things about an access to another card, for whoever builds this. All are t
 
 ## What the host's driver has to do
 
-This is for 🐧 [the Linux driver](card-linux-driver.md). 🧵 The runtime does the first three where it works the card's registers itself.
+This is for 🐧 [the Linux driver](card-linux-driver.md), 🚧 which does none of it yet. ✅ 🧵 The runtime does the first three where it works the card's registers itself: on the scripted host, and in a program that has the card through VFIO or vfio-user.
 
-1. **Give room**: 64 KiB more behind the event ring, and `DUMP_ROOM` set once the ring is enabled, after every reset too.
-2. **At a record whose `DUMP` is not 0**, copy that many bytes out and set `DUMP_ROOM` again at once, with `ENABLE`, since a zero there would disable the ring. ⚠️ The card's word for how many is not trusted: more than there is room for is cut down to that, with a line in the log.
+1. **Give room**: 64 KiB more behind the event ring, and `DUMP_ROOM` set once the ring is enabled, after every reset too. Only firmware that speaks `EIGHTH` is given any. 🧵 The runtime asks which it speaks each time it enables a card that reports errors, before its user can ask for anything, with an `IDENTIFY` whose `ID` is 0. A host with too little memory for the room has the ring alone, and no dumps.
+2. **At a record whose `DUMP` is not 0**, copy that many bytes out and set `DUMP_ROOM` again at once, with `ENABLE`, since a zero there would disable the ring. ⚠️ The card's word for how many is not trusted: more than there is room for is cut down to that, with a line in the log. 🧵 The runtime has no log, and the record says it when it is printed.
 3. **Log it**, one line, as for every error.
 4. **Hand the copy to the kernel's collector**, and forget it.
 
@@ -383,7 +383,8 @@ What the user has to do depends on what their program keeps:
   - `dump.registers`, the engine's.
 
   A section of a kind it does not know is passed over. Bytes that are no dump, or not the whole of one, are a `ValueError`.
-- 🚧 **`card.errors()`** has the records, and on the scripted host `card.crash_dumps` the last few dumps. Under Linux that list is empty, as `records` is, since both went to the kernel.
+- **`card.errors()`** has the records. Printed, one of a crash is the line [above](#what-the-hosts-driver-has-to-do), from `error 7:` on.
+- **`card.crash_dumps`** has the last four dumps, as bytes, the oldest first. They are on the `Card` and on no channel, since [a dump has a user's data in it](#who-may-see-it). By the time a run raises `sp.WorkloadCrashed`, its dump is there, if the card wrote one. There are four so that the first of a few crashes is not lost to those that followed from it, and no more because each may be 64 KiB and a workload can crash all day. They outlive a reset of the card. Behind the card's Linux driver the list is empty, as `records` is.
 
 ## How it is tested
 

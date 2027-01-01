@@ -26,7 +26,7 @@ from card_kinds import (
 from card_programs import FLOAT, adding, waiting_for_nobody
 from scripts import play, with_a_say
 from socpuppet import tensor_operations
-from socpuppet.accelerator_errors import RING_SIZE, ErrorReader
+from socpuppet.accelerator_errors import RING_SIZE, ROOM_SIZE, ErrorReader
 from socpuppet.accelerator_host import (
     LOOK_AGAIN,
     PcieCardDriver,
@@ -975,23 +975,36 @@ class CardOfRegisters:
     by their offset, and the `records` in its event ring.
 
     `then` has what its registers say once `EVENT_HEAD` has been written.
-    `heads` has what was written there."""
+    `heads` has what was written there. The driver `has_room` for a crash dump
+    behind the ring, or not."""
 
     RING = 0x9000_0000
 
-    def __init__(self, registers, *, records=(), then=None):
+    def __init__(self, registers, *, records=(), then=None, has_room=False):
         self.registers = registers
-        self.reader = ErrorReader(registers=0, ring=self.RING)
+        self.reader = ErrorReader(
+            registers=0, ring=self.RING, has_room=has_room
+        )
         self.heads = []
         self._records = records
         self._then = then or {}
 
     def play(self, steps):
         """Plays `steps`. Returns what they return."""
-        return play(steps, self._bus)
+        return play(steps, self.answer)
 
-    def _bus(self, operation):
+    def play_until(self, is_the_one, steps):
+        """Plays `steps` up to the operation that `is_the_one`, which is
+        returned, and not done."""
+        operation = next(steps)
+        while not is_the_one(operation):
+            operation = steps.send(self.answer(operation))
+        return operation
+
+    def answer(self, operation):
         kind, at = operation.kind, operation.operands[0]
+        if kind == "read" and at == self.RING + RING_SIZE:
+            return bytes(operation.operands[1])
         if kind == "read":
             slot = (at - self.RING) // accelerator_event.SIZE
             return self._records[slot].to_bytes()
@@ -1092,6 +1105,122 @@ class TestWhenADriverReadsACardsRecords:
 
         assert errors.totals.memory.corrected == 1
 
+    def test_one_that_is_put_aside_while_another_reads_more_reads_no_more(self):
+        """💡 It knows of one record, and by the time it goes on two are
+        read."""
+        card = CardOfRegisters({}, records=corrected_ones(2))
+        card.play(card.reader.enable())
+        card.registers |= {
+            accelerator_rings.ERROR_SEQUENCE: 1,
+            accelerator_rings.EVENT_TAIL: 1,
+        }
+        put_aside = card.reader.look()
+        operation = card.play_until(is_a_look_whether_the_ring_is_on, put_aside)
+        card.registers |= {
+            accelerator_rings.ERROR_SEQUENCE: 2,
+            accelerator_rings.EVENT_TAIL: 2,
+        }
+
+        card.play(card.reader.look())
+        card.play(going_on(put_aside, operation))
+        errors = card.play(card.reader.errors())
+
+        assert [record.event.sequence for record in errors.records] == [1, 2]
+
+
+class TestWhenARecordSaysHowLongItsCrashDumpIs:
+    TOO_LONG = ROOM_SIZE + 1
+
+    def test_no_more_than_the_room_for_it_is_read(self):
+        card = self.a_card_with_a_record(has_room=True)
+
+        card.play(card.reader.give_room())
+        card.play(card.reader.look())
+
+        assert [len(dump) for dump in card.reader.crash_dumps] == [ROOM_SIZE]
+
+    @pytest.mark.parametrize(
+        "has_room",
+        [
+            pytest.param(True, id="it is the host's still"),
+            pytest.param(False, id="there is none"),
+        ],
+    )
+    def test_nothing_is_read_if_the_card_was_given_no_room(self, has_room):
+        card = self.a_card_with_a_record(has_room=has_room)
+
+        card.play(card.reader.look())
+
+        assert not card.reader.crash_dumps
+
+    def test_two_that_look_at_once_have_it_once(self):
+        """💡 The steps of two users, say, of which one is put aside in the
+        middle of a look."""
+        card = self.a_card_with_a_record(has_room=True)
+        card.play(card.reader.give_room())
+        put_aside = card.reader.look()
+        operation = card.play_until(is_a_read_of_the_room, put_aside)
+
+        card.play(card.reader.look())
+        there_already = len(card.reader.crash_dumps)
+        card.play(going_on(put_aside, operation))
+        errors = card.play(card.reader.errors())
+
+        assert there_already == len(card.reader.crash_dumps) == 1
+        assert len(errors.records) == 1
+
+    def a_card_with_a_record(self, *, has_room):
+        """A card whose ring is enabled, with the record of a crash in it."""
+        card = CardOfRegisters(
+            {}, records=[a_crash(dump=self.TOO_LONG)], has_room=has_room
+        )
+        card.play(card.reader.enable())
+        card.registers |= {
+            accelerator_rings.ERROR_SEQUENCE: 1,
+            accelerator_rings.EVENT_TAIL: 1,
+        }
+        return card
+
+
+def is_a_read_of_the_room(operation):
+    """Whether `operation` reads the room behind a `CardOfRegisters`' ring."""
+    return operation.kind == "read" and operation.operands[0] == (
+        CardOfRegisters.RING + RING_SIZE
+    )
+
+
+def is_a_look_whether_the_ring_is_on(operation):
+    """Whether `operation` reads if a `CardOfRegisters`' ring is enabled."""
+    return operation.kind == "read32" and operation.operands[0] == (
+        accelerator_rings.EVENT_CONTROL
+    )
+
+
+def going_on(steps, operation):
+    """The rest of `steps`, which were put aside at `operation`."""
+    while True:
+        try:
+            operation = steps.send((yield operation))
+        except StopIteration:
+            return
+
+
+def a_crash(**says):
+    """The record of an engine's crash at step 2, or what it `says`."""
+    return Event(
+        **{
+            "sequence": 7,
+            "source": ENGINE,
+            "severity": CONTAINED,
+            "where": 2,
+            "channel": 1,
+            "request": 9,
+            "engine": 0,
+            "crash": accelerator_event.ENGINE_CRASH_HUNG,
+            **says,
+        }
+    )
+
 
 class TestWhatARecordSays:
     @pytest.mark.parametrize(
@@ -1131,6 +1260,39 @@ class TestWhatARecordSays:
                     )
                 ),
                 "error 2: MEMORY FATAL, nobody knows where",
+            ),
+            (
+                sp.ErrorRecord(a_crash(dump=14528)),
+                "error 7: ENGINE CONTAINED, engine 0 hung at step 2, hit "
+                "channel 1, failed request 9; its dump has 14528 bytes",
+            ),
+            (
+                sp.ErrorRecord(a_crash(dump=ROOM_SIZE + 1)),
+                "error 7: ENGINE CONTAINED, engine 0 hung at step 2, hit "
+                f"channel 1, failed request 9; its dump has {ROOM_SIZE + 1} "
+                f"bytes, it says, and there is room for {ROOM_SIZE}",
+            ),
+            (
+                sp.ErrorRecord(
+                    a_crash(
+                        where=accelerator_event.WHERE_UNKNOWN,
+                        crash=accelerator_event.ENGINE_CRASH_NONSENSE,
+                    )
+                ),
+                "error 7: ENGINE CONTAINED, engine 0 made no sense at a step "
+                "it could not say, hit channel 1, failed request 9",
+            ),
+            (
+                sp.ErrorRecord(
+                    a_crash(
+                        where=accelerator_event.WHERE_UNKNOWN,
+                        crash=accelerator_event.ENGINE_CRASH_RETIRED,
+                        channel=None,
+                        request=0,
+                    )
+                ),
+                "error 7: ENGINE CONTAINED, engine 0 did not come back from "
+                "its reset, and is used no more",
             ),
         ],
     )

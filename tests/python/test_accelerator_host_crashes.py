@@ -17,18 +17,36 @@ from card_programs import FLOAT, adding
 from crashing_cards import (
     CRASHES_AT,
     FAILS_ONCE,
+    LONG_ENOUGH,
     OPERATIONS_THAT_FAIL_TOO,
     PATIENCE,
     a_float,
     crashing,
     crashing_the_first_time,
 )
-from socpuppet.boards.accelerator import accelerator, bring_up_the_card
-from socpuppet.regs import accelerator_response
+from old_card import firmware_that_speaks
+from socpuppet.accelerator_host import reset_through_its_register
+from socpuppet.boards.accelerator import (
+    accelerator,
+    bring_up_the_card,
+    card_registers,
+)
+from socpuppet.boards.scripted_host import RAM_SIZE
+from socpuppet.regs import (
+    accelerator_dump,
+    accelerator_identity,
+    accelerator_response,
+    accelerator_rings,
+)
 
 pytestmark = pytest.mark.platform
 
 NONSENSE = sp.EngineFailure.NONSENSE
+SEVENTH = accelerator_identity.INTERFACE_VERSION_SEVENTH
+EIGHTH = accelerator_identity.INTERFACE_VERSION_EIGHTH
+#: Enough of the host's memory for what the users here do, and not for a crash
+#: dump.
+LITTLE_MEMORY = accelerator_dump.LENGTH_MOST // 2
 
 
 class Rig(NamedTuple):
@@ -46,15 +64,26 @@ class Rig(NamedTuple):
 def on_a_card(request, firmware):
     """Runs `steps(rig)` as the host of a card of so many `engines`, of which
     some crash, and returns what they return. `operations` are more that they
-    can do. The card reports its `errors`, unless told not to."""
+    can do. The card reports its `errors`, unless told not to. Its CPU plays
+    `played_by`, if given, and the runtime has `memory_size` of the host's."""
     programs = programs_of(request.param, firmware, from_rom=True)
     images = programs.images()
 
-    def run(steps, *, engines=2, errors=True, operations=None):
+    def run(
+        steps,
+        *,
+        engines=2,
+        errors=True,
+        operations=None,
+        played_by=None,
+        memory_size=RAM_SIZE,
+    ):
         returned = []
 
         def host():
-            card = yield from bring_up_the_card(images=images)
+            card = yield from bring_up_the_card(
+                images=images, memory_size=memory_size
+            )
             spam = yield from card.open_channel()
             eggs = yield from card.open_channel()
             rig = Rig(card, spam, eggs, board.card)
@@ -62,7 +91,7 @@ def on_a_card(request, firmware):
 
         board = accelerator(
             host=host,
-            firmware=programs.script,
+            firmware=played_by or programs.script,
             boot=programs.boot,
             channels=2,
             engines=engines,
@@ -244,6 +273,178 @@ class TestWhenAUserRestartsWhatCrashed:
             return True
 
         assert on_a_card(steps)
+
+
+class TestWhatTheCardSavedOfACrash:
+    def test_is_there_by_the_time_its_user_is_told(self, on_a_card):
+        def steps(rig):
+            running = yield from a_crashed_activation(rig.spam)
+            return running, rig.card.crash_dumps
+
+        running, [data] = on_a_card(steps)
+        dump = sp.CrashDump.from_bytes(data)
+
+        assert (dump.activation, dump.step) == (running, CRASHES_AT)
+
+    def test_is_there_though_the_answer_comes_just_as_it_is_looked_for(
+        self, on_a_card
+    ):
+        def steps(rig):
+            handle = yield from rig.spam.load(crashing())
+            running = yield from rig.spam.activate(handle)
+            job = yield from rig.spam.execute(running, a_float(1), FLOAT)
+            has_finished = yield from put_aside_before_the_answer_is_looked_for(
+                rig.spam.finished(job)
+            )
+            return has_finished, len(rig.card.crash_dumps)
+
+        assert on_a_card(steps) == (True, 1)
+
+    def test_is_the_dump_that_the_errors_record_tells_of(self, on_a_card):
+        def steps(rig):
+            yield from a_crashed_activation(rig.spam)
+            return (yield from rig.card.errors()), rig.card.crash_dumps
+
+        errors, [data] = on_a_card(steps)
+        [record] = errors.records
+
+        assert record.event.dump == len(data)
+        assert record.event.sequence == sp.CrashDump.from_bytes(data).error
+
+    def test_is_there_of_the_next_crash_too(self, on_a_card):
+        def steps(rig):
+            running = yield from a_crashed_activation(rig.spam)
+            yield from crash_again(rig.spam, running)
+            return rig.card.crash_dumps
+
+        assert the_errors_of(on_a_card(steps)) == [1, 2]
+
+    def test_is_kept_of_the_last_four(self, on_a_card):
+        def steps(rig):
+            running = yield from a_crashed_activation(rig.spam)
+            for _ in range(5):
+                yield from crash_again(rig.spam, running)
+            return rig.card.crash_dumps
+
+        assert the_errors_of(on_a_card(steps)) == [3, 4, 5, 6]
+
+    @pytest.mark.parametrize("by_whom", ["the runtime", "somebody else"])
+    def test_is_kept_over_a_reset_and_the_next_crash_is_added(
+        self, on_a_card, by_whom
+    ):
+        def steps(rig):
+            yield from a_crashed_activation(rig.card)
+            yield from reset_by(by_whom, rig.card)
+            yield from a_crashed_activation(rig.card, crashing(NONSENSE))
+            return rig.card.crash_dumps
+
+        dumps = [sp.CrashDump.from_bytes(each) for each in on_a_card(steps)]
+
+        assert [dump.reason for dump in dumps] == [
+            accelerator_dump.REASON_TRAPPED,
+            accelerator_dump.REASON_NONSENSE,
+        ]
+
+
+class TestACardThatIsGivenNoRoomForADump:
+    # A card that its host boots starts once more than it is reset.
+    @pytest.mark.parametrize("on_a_card", [STAND_IN], indirect=True)
+    def test_is_one_whose_firmware_is_from_before_there_were_any(
+        self, on_a_card
+    ):
+        def steps(rig):
+            yield from a_crashed_activation(rig.card)
+            before = rig.card.crash_dumps
+            yield from rig.card.reset()
+            yield from a_crashed_activation(rig.card)
+            return before, rig.card.crash_dumps
+
+        # Newer firmware comes with the reset.
+        before, after = on_a_card(
+            steps,
+            engines=1,
+            played_by=firmware_that_speaks(SEVENTH, EIGHTH).script,
+        )
+
+        assert (len(before), len(after)) == (0, 1)
+
+    @pytest.mark.parametrize("on_a_card", [STAND_IN], indirect=True)
+    def test_is_one_that_will_not_say_its_version_though_it_did_before(
+        self, on_a_card
+    ):
+        firmware = firmware_that_speaks(EIGHTH, SEVENTH)
+
+        def steps(rig):
+            yield from a_crashed_activation(rig.card)
+            before = rig.card.crash_dumps
+            firmware.refusals = 1
+            yield from rig.card.reset()
+            yield from a_crashed_activation(rig.card)
+            return before, rig.card.crash_dumps
+
+        before, after = on_a_card(steps, engines=1, played_by=firmware.script)
+
+        assert len(before) == 1
+        assert after == before
+
+    def test_is_one_that_reports_no_errors(self, on_a_card):
+        def steps(rig):
+            yield from a_crashed_activation(rig.spam)
+            return rig.card.crash_dumps
+
+        assert on_a_card(steps, errors=False) == ()
+
+    def test_is_one_whose_host_has_too_little_memory(self, on_a_card):
+        def steps(rig):
+            yield from a_crashed_activation(rig.spam)
+            return (yield from rig.card.errors()), rig.card.crash_dumps
+
+        errors, dumps = on_a_card(steps, memory_size=LITTLE_MEMORY)
+
+        assert [record.event.dump for record in errors.records] == [0]
+        assert dumps == ()
+
+
+def put_aside_before_the_answer_is_looked_for(steps):
+    """Do `steps`, but for a while nothing, just before they look whether the
+    card has written an answer. By then it has. Returns what they return."""
+    operation = next(steps)
+    while not looks_for_an_answer(operation):
+        operation = steps.send((yield operation))
+    yield sp.wait(LONG_ENOUGH)
+    while True:
+        try:
+            operation = steps.send((yield operation))
+        except StopIteration as end:
+            return end.value
+
+
+def looks_for_an_answer(operation):
+    """Whether `operation` reads how many answers a channel of the card has."""
+    return operation.kind == "read32" and (
+        operation.operands[0] % accelerator_rings.CHANNEL_STRIDE
+        == accelerator_rings.CHANNEL_RESPONSE_TAIL
+    )
+
+
+def crash_again(user, activation):
+    """Restart `user`'s `activation`, and have it crash at its next run."""
+    yield from user.restart(activation)
+    yield from crash_of(user, activation)
+
+
+def the_errors_of(dumps):
+    """The numbers of the errors that crash `dumps` are of."""
+    return [sp.CrashDump.from_bytes(data).error for data in dumps]
+
+
+def reset_by(whom, card):
+    """Have `card`, the host's first, reset by its runtime, or behind its
+    back."""
+    if whom == "the runtime":
+        yield from card.reset()
+    else:
+        yield from reset_through_its_register(card_registers(0))
 
 
 def crash_of(user, handle):

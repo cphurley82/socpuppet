@@ -628,6 +628,11 @@ class AccelCardDriver(_CardFile):
                 "docs/models/card-errors.md says what it will tell you."
             ) from error
 
+    @property
+    def crash_dumps(self) -> tuple[bytes, ...]:
+        """Empty: the kernel's driver gives the card no room for any."""
+        return ()
+
     def close(self) -> Steps[None]:
         """Let go of the card, and of every channel opened by this.
 
