@@ -164,6 +164,7 @@ def guest_accelerator(
     neighbours: int = 0,
     channels: int = 0,
     errors: bool = False,
+    telemetry: bool = False,
     engines: int = 1,
 ) -> GuestAcceleratorBoard:
     """Describe the cards, each served to a QEMU guest by a host of its own.
@@ -193,7 +194,9 @@ def guest_accelerator(
 
     With `errors`, each card reports its errors to its host
     (docs/models/card-errors.md), and has `memory_errors` for 🧵 Python to give
-    it some by.
+    it some by. With `telemetry` besides, it has sensors, and its host can read
+    how hot it is (docs/models/card-telemetry.md): `card.sensors` is how 🧵
+    Python has it hot.
 
     `engines` is how many tensor engines each card has, 1 to 16, for as many
     programs at once (docs/models/card-engines.md).
@@ -221,6 +224,7 @@ def guest_accelerator(
             neighbours=neighbours,
             channels=channels,
             errors=errors,
+            telemetry=telemetry,
             engines=engines,
         )
         placed.append(card)
@@ -438,13 +442,14 @@ def _add_a_card_and_its_host(
     neighbours: int = 0,
     channels: int = 0,
     errors: bool = False,
+    telemetry: bool = False,
     engines: int = 1,
 ) -> tuple[AcceleratorCard, PlacedVfioUserHost]:
     """Card `number`, and the host that serves it to the guest.
 
     With `neighbours`, it has a forwarder with a port for each of so many, and
-    with `channels` so many data channels. With `errors` it reports them. It
-    has so many `engines`.
+    with `channels` so many data channels. With `errors` it reports them, and
+    with `telemetry` too it has sensors. It has so many `engines`.
     """
     group = card_group(platform, number)
     card = add_accelerator_function(
@@ -458,6 +463,7 @@ def _add_a_card_and_its_host(
         neighbours=neighbours,
         channels=channels,
         errors=errors,
+        telemetry=telemetry,
         engines=engines,
     )
     host = group.add(

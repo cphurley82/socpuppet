@@ -41,6 +41,7 @@ from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
 from socpuppet.errors import NoEngine
 from socpuppet.fabric_manager import FabricManager
 from socpuppet.grid_fabric_manager import forwarder_of
+from socpuppet.regs import accelerator_rings, accelerator_telemetry
 from socpuppet.user_space import UserSpaceHost
 from socpuppet.vfio_user import (
     SharedMemory,
@@ -134,6 +135,21 @@ class TestAGuestAcceleratorBoardOfCardsThatReportTheirErrors:
         assert [host.component.vectors for host in board.hosts] == [
             1 + 3 + 1
         ] * 2
+
+
+class TestAGuestAcceleratorBoardOfCardsWithTelemetry:
+    def test_has_sensors_on_each_card(self):
+        board = guest_accelerator(cards=2, errors=True, telemetry=True)
+
+        assert all(card.sensors is not None for card in board.cards)
+
+    def test_serves_the_telemetry_page_after_each_cards_registers(self):
+        board = guest_accelerator(cards=2, errors=True, telemetry=True)
+
+        sizes = [host.component.function_size for host in board.hosts]
+        assert (
+            sizes == [accelerator_rings.SIZE + accelerator_telemetry.SIZE] * 2
+        )
 
 
 class TestAGuestAcceleratorBoardWithTheScaleUpLink:
