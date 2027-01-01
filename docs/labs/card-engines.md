@@ -183,7 +183,7 @@ error 1: ENGINE CONTAINED, step 0, hit channel 3, failed request 7 on engine 1
 | `do(spam.close())`, and `(0,)` | spam goes, with a run under way and nothing deactivated. The card stopped the run, and the engine is ham's. A program that is killed leaves no more behind than that |
 | `dmesg -n 1` | It keeps the kernel's lines off this console. They are in its log all the same |
 | `AcceleratorError: … ENGINE_FAULT` | Step 3 again: what eggs is told of its bad program |
-| `error 1: ENGINE CONTAINED, … on engine 1` | The line in the kernel's log. eggs need not have told anybody: whoever looks after the machine finds it there, with the engine's number |
+| `error 1: ENGINE CONTAINED, … on engine 1` | The line in the kernel's log. eggs need not have told anybody: whoever looks after the machine finds it there, with the engine's number. eggs is on channel 3 here and was on 2 in step 3, because on Linux whoever opens the card has a channel too, and has the first |
 | `(1.5,)`, at the end | The same engine, with a program that is right |
 
 🧵 What runs in the guest is `tools/guest/look_at_the_engines.py`. [The driver's page](../models/card-linux-driver.md#an-engine-of-ones-own) has what else it promises.
