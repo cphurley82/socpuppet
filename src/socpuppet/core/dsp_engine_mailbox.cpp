@@ -18,9 +18,9 @@ constexpr std::size_t kWordBytes = 4;
 }  // namespace
 
 DspEngineMailbox::DspEngineMailbox(const DspEngineMemory& memory,
-                                   Doorbell& doorbell,
+                                   DspEngineCore& core,
                                    const MillisecondClock& clock)
-    : memory_(memory), doorbell_(doorbell), clock_(clock) {}
+    : memory_(memory), core_(core), clock_(clock) {}
 
 bool DspEngineMailbox::ReadRegister(std::uint64_t offset,
                                     std::span<std::uint8_t> out) const {
@@ -50,6 +50,10 @@ bool DspEngineMailbox::ReadRegister(std::uint64_t offset,
     case TENSOR_ENGINE_PROGRESS:
       StoreLittleEndian(Progress(), out);
       break;
+    case TENSOR_ENGINE_RESET:
+      StoreLittleEndian(
+          std::uint32_t{held_in_reset_ ? TENSOR_ENGINE_RESET_HELD : 0}, out);
+      break;
     default:
       return false;
   }
@@ -60,6 +64,12 @@ bool DspEngineMailbox::WriteRegister(std::uint64_t offset,
                                      std::span<const std::uint8_t> in) {
   if (in.size() != kWordBytes) return false;
   const auto value = LoadLittleEndian<std::uint32_t>(in);
+  if (offset == TENSOR_ENGINE_RESET) {
+    HoldInReset((value & TENSOR_ENGINE_RESET_HELD) != 0);
+    return true;
+  }
+  // The other registers read as at power-on for as long as it lasts.
+  if (held_in_reset_) return false;
   switch (offset) {
     case TENSOR_ENGINE_COMMAND:
       if (value == TENSOR_ENGINE_COMMAND_ABORT) {
@@ -74,7 +84,7 @@ bool DspEngineMailbox::WriteRegister(std::uint64_t offset,
       failed_at_ = 0;
       fault_ = TENSOR_ENGINE_FAULT_NONE;
       status_.Start();
-      doorbell_.Ring();
+      core_.Ring();
       break;
     case TENSOR_ENGINE_STATUS:
       status_.WriteStatus(value);
@@ -156,6 +166,22 @@ bool DspEngineMailbox::WriteFirmwareRegister(std::uint64_t offset,
 }
 
 void DspEngineMailbox::Reset() {
+  HoldInReset(false);
+  ClearRegisters();
+}
+
+void DspEngineMailbox::HoldInReset(bool hold) {
+  if (hold == held_in_reset_) return;
+  held_in_reset_ = hold;
+  if (hold) {
+    ClearRegisters();
+    core_.Reset();
+  } else {
+    core_.LetGo();
+  }
+}
+
+void DspEngineMailbox::ClearRegisters() {
   status_ = CommandStatus();
   next_ = {};
   list_ = {};

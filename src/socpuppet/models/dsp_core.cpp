@@ -182,7 +182,11 @@ void DspCore::OnReset() {
     bool passed_on = false;
     do {
       passed_on = reset.read();
+      if (passed_on) in_reset_ = true;
       core_->SetReset(passed_on);
+      // By now it has let an access go that was under way.
+      if (!passed_on) in_reset_ = false;
+      in_reset_changed_.notify(sc_core::SC_ZERO_TIME);
     } while (reset.read() != passed_on);
   }
 }

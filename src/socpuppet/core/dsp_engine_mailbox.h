@@ -8,12 +8,16 @@
 
 namespace socpuppet {
 
-// How the DSP engine's mailbox wakes the engine's firmware: the interrupt
-// that says there is a list.
-class Doorbell {
+// What the DSP engine's mailbox does to the engine's core.
+class DspEngineCore {
  public:
-  virtual ~Doorbell() = default;
+  virtual ~DspEngineCore() = default;
+  // Wakes its firmware: the interrupt that says there is a list.
   virtual void Ring() = 0;
+  // Resets the core, which is then held in its reset until it is let go.
+  // That may be at once: the core is to be reset all the same.
+  virtual void Reset() = 0;
+  virtual void LetGo() = 0;
 };
 
 // The time, for the mailbox to note when the firmware was last heard of.
@@ -40,7 +44,7 @@ struct DspEngineMemory {
 // shell is a CommandDevice.
 class DspEngineMailbox {
  public:
-  DspEngineMailbox(const DspEngineMemory& memory, Doorbell& doorbell,
+  DspEngineMailbox(const DspEngineMemory& memory, DspEngineCore& core,
                    const MillisecondClock& clock);
 
   // The CPU's side. Each returns false if there is no such access.
@@ -57,8 +61,12 @@ class DspEngineMailbox {
   bool WriteFirmwareRegister(std::uint64_t offset,
                              std::span<const std::uint8_t> in);
 
-  // Both sides are as at power-on.
+  // The card has been reset: both sides are as at power-on, and a core that
+  // the CPU was holding in reset is let go.
   void Reset();
+
+  // Whether the CPU holds the engine in reset.
+  bool HeldInReset() const { return held_in_reset_; }
 
  private:
   struct List {
@@ -66,13 +74,17 @@ class DspEngineMailbox {
     std::uint32_t length = 0;
   };
 
+  // What the CPU asks with RESET.
+  void HoldInReset(bool hold);
+  void ClearRegisters();
   // What the CPU reads of the list under way, if there is one.
   std::uint32_t Progress() const;
 
   DspEngineMemory memory_;
-  Doorbell& doorbell_;
+  DspEngineCore& core_;
   const MillisecondClock& clock_;
   CommandStatus status_;
+  bool held_in_reset_ = false;
   // What the CPU's registers say, and what they said at the last RUN.
   List next_;
   List list_;

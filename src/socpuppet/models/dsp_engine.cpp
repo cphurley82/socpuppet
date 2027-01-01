@@ -1,5 +1,6 @@
 #include "socpuppet/models/dsp_engine.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -77,8 +78,8 @@ DspEngine::DspEngine(const sc_core::sc_module_name& name,
   SC_METHOD(DriveTheDoorbell);
   sensitive << rung_;
   dont_initialize();
-  SC_METHOD(OnReset);
-  sensitive << reset << loaded_;
+  SC_METHOD(DriveTheCoresReset);
+  sensitive << reset << loaded_ << reset_asked_ << core_.InResetChanged();
 }
 
 void DspEngine::before_end_of_elaboration() {
@@ -119,6 +120,13 @@ void DspEngine::FromCore(tlm::tlm_generic_payload& transaction,
     transaction.set_address(address - kProgram);
     to_program_->b_transport(transaction, delay);
     transaction.set_address(address);
+    return;
+  }
+  if (IsOfBeforeTheReset()) {
+    std::fill_n(transaction.get_data_ptr(),
+                transaction.is_read() ? transaction.get_data_length() : 0U,
+                std::uint8_t{0});
+    transaction.set_response_status(tlm::TLM_OK_RESPONSE);
     return;
   }
   if (!IsIn(address, kMailbox, kPage)) {
@@ -209,12 +217,33 @@ void DspEngine::DriveTheDoorbell() {
   next_trigger(sc_core::SC_ZERO_TIME);
 }
 
-void DspEngine::OnReset() {
+void DspEngine::Reset() {
+  reset_due_ = true;
+  reset_asked_.notify();
+}
+
+void DspEngine::LetGo() { reset_asked_.notify(); }
+
+// ⚠️ The CPU may let the core go in the same instant that it resets it, and
+// the core takes a while to hear of either. So its line stays high until the
+// core is in reset, however short the reset was.
+void DspEngine::DriveTheCoresReset() {
+  if (reset.posedge()) {
+    mailbox_.Reset();
+    reset_due_ = true;
+    LineMayHaveChanged();
+  }
+  if (core_.InReset()) reset_due_ = false;
   // With no program, the core would run whatever its memory has.
-  core_reset_.write(reset.read() || !has_firmware_);
-  if (!reset.posedge()) return;
-  mailbox_.Reset();
-  LineMayHaveChanged();
+  core_reset_.write(reset.read() || mailbox_.HeldInReset() || reset_due_ ||
+                    !has_firmware_);
+}
+
+// An access the core had begun may arrive after the CPU's reset, and end the
+// list that the CPU has given since. In the program's memory it may do as it
+// likes: the start-up code sets what the next start relies on.
+bool DspEngine::IsOfBeforeTheReset() const {
+  return reset_due_ || core_.InReset();
 }
 
 }  // namespace socpuppet

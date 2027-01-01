@@ -39,7 +39,7 @@ How to read it: the CPU only ever talks to the mailbox, and only the core touche
 | `local` | The core's way into the card's memory. |
 | `remote` | 🚧 The way to other cards' memory, which nothing uses yet. Leave it unconnected. |
 | `irq` | High while there is something to tell the CPU, if the CPU asked to be told. Firmware that polls can leave it unconnected. |
-| `reset` | The card's reset. As it rises the registers are as at power-on and the core stops. As it falls the firmware starts afresh. Left unconnected, it never rises. |
+| `reset` | The card's reset. As it rises the registers are as at power-on and the core stops. As it falls the firmware starts afresh. Left unconnected, it never rises. The CPU can do the same to this engine alone, with its register `RESET`. |
 
 The core finds the engine's own things at low addresses, and everything else goes out through `local`:
 
@@ -92,6 +92,15 @@ A step may take seconds, and from outside a long one looks just like a firmware 
 - **When a sign is due** the firmware reads off the core's count of its own cycles, with no interrupt and no access to the bus, and so at the cost of a few instructions. There is one at least every 2 ms of a long step.
 - **What that costs**, in simulated time: a multiply of large matrices takes up to 4 % more than without it, attention with heads of 32 numbers 11 %, and an operation that goes number by number, such as `INTEGER` or `SOFTMAX`, from a fifth to a third. The less there is to do each time round a loop, the more the few instructions count.
 - ⚠️ **A firmware stuck in a loop that says it is alive beats on.** The beat says that work goes on, not that it gets anywhere. 🎓 That is so of any sign of life: a real chip's watchdog is fooled by the same bug.
+
+### How it is reset
+
+The card's reset reaches every engine, and `RESET`, one of the CPU's registers, this one alone. 💡 The register is in the mailbox, and the core is behind it: the CPU need not ask the firmware for anything, so it works on one that hangs.
+
+Either way the registers are as at power-on from that moment, and the core starts at its first instruction once it is let go. Two things make that hold:
+
+- **No reset is too short.** The CPU may write 1 and then 0 with no time between, and the core takes a while to hear of either. So the wrapper keeps the core's reset line high until the core is in reset.
+- **What the core had begun before counts for nothing.** An access of its can still be on its way when the CPU resets it, and arrive after the CPU has given the next list. It is dropped, or the old firmware's "that is done" would end the new list.
 
 ### When the firmware goes wrong
 
@@ -168,7 +177,7 @@ uv run ctest --preset qbox -R ADspEnginesMailbox          # the mailbox, which e
 - **Real speed.** The core counts 1 ns for each packet of instructions, and nothing for memory ([DSP core](dsp-core.md#what-it-leaves-out)). By that count a multiply of a 32 × 512 matrix by a 512 × 512 one takes 2.2 ms, and attention over 256 positions, in 8 heads of 32 numbers, 33 ms. ⚠️ Steps shorter than a **quantum** (🎓 how far one part of the simulation may run ahead of the rest, 100 µs unless told otherwise) can look as if they took no time.
 - **Several hardware threads, and the matrix unit** a real one has: the DSP core has neither.
 - **The atomics, `WAIT` and other cards**, above. 🚧
-- **A reset of its own.** 🚧 One register of [the contract](tensor-engine.md#the-contract), `RESET`, is the stand-in's alone so far, and refused on the bus here. Nor does the engine say `TRAPPED` when its firmware crashes. They come with M80 ([the roadmap](../roadmap.md)).
+- **Word of its own crash.** 🚧 The engine does not say `TRAPPED` when its firmware crashes. That comes with M80 ([the roadmap](../roadmap.md)).
 - **A boot like a real card's**, where the card's loader fetches the engine's firmware, checks it and only then lets the core go. 🚧 Here Python puts it there.
 
 ## Under the hood

@@ -216,7 +216,7 @@ Beside what is above, it says:
 
 How long a list takes is no part of it.
 
-🚧 The DSP engine has no `RESET` yet, and an access to it is refused on the bus. Nor does it ever say `TRAPPED`.
+🚧 The DSP engine never says `TRAPPED` yet.
 
 ### Each operation's shapes
 
@@ -253,7 +253,7 @@ An engine is an entry in `ENGINES`, in `tests/python/tensor_engines.py`, and no 
 ```python
 EngineUnderContract(
     name="the spam engine",
-    add=add_the_engine,        # adds it to a platform; what it returns has its ports
+    add=add_the_engine,        # adds it to a platform, by a name; what it returns has its ports
     load=load_its_firmware,    # once the platform is built
     operations=frozenset({COPY, ADD, MATMUL}),
     has=frozenset({WAIT}),     # of what EVERYTHING there names

@@ -14,10 +14,14 @@ namespace socpuppet {
 
 namespace {
 
-class CountedDoorbell : public Doorbell {
+class RecordedCore : public DspEngineCore {
  public:
   void Ring() override { ++rings; }
+  void Reset() override { ++resets; }
+  void LetGo() override { ++times_let_go; }
   int rings = 0;
+  int resets = 0;
+  int times_let_go = 0;
 };
 
 class SetClock : public MillisecondClock {
@@ -72,6 +76,7 @@ class ADspEnginesMailbox : public ::testing::Test {
              TENSOR_ENGINE_FAILED_AT,
              TENSOR_ENGINE_FAULT,
              TENSOR_ENGINE_PROGRESS,
+             TENSOR_ENGINE_RESET,
          }) {
       EXPECT_EQ(CpuReads(offset), 0) << "the CPU's register at " << offset;
     }
@@ -86,9 +91,9 @@ class ADspEnginesMailbox : public ::testing::Test {
     }
   }
 
-  CountedDoorbell doorbell_;
+  RecordedCore core_;
   SetClock clock_;
-  DspEngineMailbox mailbox_{kMemory, doorbell_, clock_};
+  DspEngineMailbox mailbox_{kMemory, core_, clock_};
 };
 
 TEST_F(ADspEnginesMailbox, TellsTheFirmwareWhichMemoryItIsGiven) {
@@ -98,13 +103,13 @@ TEST_F(ADspEnginesMailbox, TellsTheFirmwareWhichMemoryItIsGiven) {
 
 TEST_F(ADspEnginesMailbox, AtPowerOnAsksNothingOfTheFirmware) {
   EXPECT_EQ(FirmwareReads(DSP_ENGINE_MAILBOX_ASKED), 0);
-  EXPECT_EQ(doorbell_.rings, 0);
+  EXPECT_EQ(core_.rings, 0);
 }
 
 TEST_F(ADspEnginesMailbox, ARunRingsTheDoorbellAndSaysWhichList) {
   ASSERT_TRUE(TheCpuGivesAList());
 
-  EXPECT_EQ(doorbell_.rings, 1);
+  EXPECT_EQ(core_.rings, 1);
   EXPECT_EQ(FirmwareReads(DSP_ENGINE_MAILBOX_ASKED),
             DSP_ENGINE_MAILBOX_ASKED_LIST);
   EXPECT_EQ(FirmwareReads(DSP_ENGINE_MAILBOX_LIST_ADDRESS), kSpam);
@@ -127,7 +132,7 @@ TEST_F(ADspEnginesMailbox, ARunWhileThereIsAListIsRefusedAndRingsNothing) {
 
   EXPECT_FALSE(CpuWrites(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_RUN));
 
-  EXPECT_EQ(doorbell_.rings, 1);
+  EXPECT_EQ(core_.rings, 1);
 }
 
 TEST_F(ADspEnginesMailbox, AListTheFirmwareSaysHasEndedIsDone) {
@@ -267,6 +272,44 @@ TEST_F(ADspEnginesMailbox, AResetForgetsAListThatIsBeingCarriedOut) {
   ASSERT_TRUE(TheCpuGivesAList());
   FirmwareWrites(DSP_ENGINE_MAILBOX_STEP, 7);
   CpuWrites(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_ABORT);
+
+  mailbox_.Reset();
+
+  ExpectBothSidesAreAsAtPowerOn();
+}
+
+TEST_F(ADspEnginesMailbox, TheCpuHoldsTheCoreInResetAndLetsItGo) {
+  EXPECT_TRUE(CpuWrites(TENSOR_ENGINE_RESET, TENSOR_ENGINE_RESET_HELD));
+  EXPECT_EQ(CpuReads(TENSOR_ENGINE_RESET), TENSOR_ENGINE_RESET_HELD);
+  EXPECT_EQ(core_.resets, 1);
+  EXPECT_EQ(core_.times_let_go, 0);
+
+  EXPECT_TRUE(CpuWrites(TENSOR_ENGINE_RESET, 0));
+  EXPECT_EQ(CpuReads(TENSOR_ENGINE_RESET), 0);
+  EXPECT_EQ(core_.resets, 1);
+  EXPECT_EQ(core_.times_let_go, 1);
+}
+
+TEST_F(ADspEnginesMailbox, AResetOfTheEnginesOwnForgetsTheList) {
+  ASSERT_TRUE(TheCpuGivesAList());
+  FirmwareWrites(DSP_ENGINE_MAILBOX_STEP, 7);
+
+  CpuWrites(TENSOR_ENGINE_RESET, TENSOR_ENGINE_RESET_HELD);
+  CpuWrites(TENSOR_ENGINE_RESET, 0);
+
+  ExpectBothSidesAreAsAtPowerOn();
+}
+
+TEST_F(ADspEnginesMailbox, ARunIsRefusedAndRingsNothingWhileTheCoreIsHeld) {
+  CpuWrites(TENSOR_ENGINE_RESET, TENSOR_ENGINE_RESET_HELD);
+
+  EXPECT_FALSE(CpuWrites(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_RUN));
+
+  EXPECT_EQ(core_.rings, 0);
+}
+
+TEST_F(ADspEnginesMailbox, TheCardsResetEndsTheEnginesOwn) {
+  CpuWrites(TENSOR_ENGINE_RESET, TENSOR_ENGINE_RESET_HELD);
 
   mailbox_.Reset();
 

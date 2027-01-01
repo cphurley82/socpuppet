@@ -35,11 +35,12 @@ namespace socpuppet {
 // CommandDevice). 🚧 Nothing goes out through `remote`, the way to other
 // cards, yet. While `reset`, the card's reset, is high, the core does
 // nothing; as it rises the registers are as at power-on, and as it falls
-// the firmware starts afresh. Without firmware the core is never let go.
+// the firmware starts afresh. The CPU can do the same to this engine alone,
+// with a register. Without firmware the core is never let go.
 //
 // Only a build whose QBox has the DSP core has this class.
 class DspEngine : public CommandDevice<DspEngineMailbox>,
-                  private Doorbell,
+                  private DspEngineCore,
                   private MillisecondClock {
  public:
   tlm_utils::simple_initiator_socket<DspEngine> local{"local"};
@@ -64,9 +65,14 @@ class DspEngine : public CommandDevice<DspEngineMailbox>,
   void TakeBackDirect(sc_dt::uint64 start, sc_dt::uint64 end);
 
   void Ring() override;
+  void Reset() override;
+  void LetGo() override;
   std::uint64_t Milliseconds() const override;
   void DriveTheDoorbell();
-  void OnReset();
+  void DriveTheCoresReset();
+  // Whether what the core does is still the doing of the firmware that a
+  // reset has ended, and so is to reach nothing past the engine's memory.
+  bool IsOfBeforeTheReset() const;
 
   DspEngineMailbox mailbox_;
   Memory program_;
@@ -78,6 +84,9 @@ class DspEngine : public CommandDevice<DspEngineMailbox>,
   sc_core::sc_signal<bool> tied_low_{"tied_low"};
   sc_core::sc_event rung_;
   sc_core::sc_event loaded_;
+  sc_core::sc_event reset_asked_;
+  // Whether there was a reset that the core has not begun yet.
+  bool reset_due_ = false;
   bool has_firmware_ = false;
   // Whether the doorbell is still to rise.
   bool ring_ = false;

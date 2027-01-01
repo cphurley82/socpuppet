@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** The 🎭 engine says that it is alive, it can be reset by itself, and it fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. The Zephyr firmware, 🧵 the runtime and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. The Zephyr firmware, 🧵 the runtime and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -402,18 +402,18 @@ And beside it:
 
 Each piece builds and is tested without the next.
 
-⚠️ **Before any firmware reads `PROGRESS` or writes `RESET`, the [DSP engine](dsp-engine.md) has to answer both**, and it refuses `RESET` on the bus today. A firmware that looked at one would get a bus error in place of a number. So a card with DSP engines needs that much first: M80's part of this, or the least of it brought forward. 🎭 The stand-in firmware has been tried on cards with 🎭 tensor engines only.
+✅ **Every engine answers `PROGRESS` and `RESET`**, the [DSP engine](dsp-engine.md) too, so a firmware may use both without asking which engine its card has. 🎭 The stand-in firmware has been tried on cards with 🎭 tensor engines only.
 
 | | What | It needs of the engines' milestone | What its tests can say |
 |---|---|---|---|
-| 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on 🎭 the tensor engine, and operations that fail on purpose; ✅ the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing. The frontend's: the room is the host's as the record's tail moves, and a host from before sees no change |
-| 2 | ✅ **The stand-in firmware**, and the suite both are held to, on cards with 🎭 tensor engines | The stand-in's activations, which are in, and a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
+| 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on 🎭 the tensor engine, `PROGRESS` and `RESET` on the DSP engine, and operations that fail on purpose; ✅ the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing. The frontend's: the room is the host's as the record's tail moves, and a host from before sees no change |
+| 2 | ✅ **The stand-in firmware**, and the suite both are held to, on cards with 🎭 tensor engines | The stand-in's activations, which are in, and ✅ a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
 | 3 | **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, a split model that is loaded again |
-| 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and the DSP engine as for piece 2 | The suite of piece 2 |
+| 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and ✅ the DSP engine as for piece 2 | The suite of piece 2 |
 | 5 | **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |
 | 6 | 🧪 **The lab** | Piece 5 here | A workload crashed on purpose, its dump taken apart, and the workload brought back, under another's nose |
 
-The DSP engine gets this with M80, whose row has the card's CPU notice an engine that hangs or crashes: it has the beat, the reset and `TRAPPED` to supply, and a section of its own for the dump. Until then it reports a trap as a refused step, as [its page says](dsp-engine.md#when-the-firmware-goes-wrong).
+The DSP engine gets this with M80, whose row has the card's CPU notice an engine that hangs or crashes: it has the beat and the reset, and has `TRAPPED` to supply, and a section of its own for the dump. Until then it reports a trap as a refused step, as [its page says](dsp-engine.md#when-the-firmware-goes-wrong).
 
 ## Questions for the maintainer
 

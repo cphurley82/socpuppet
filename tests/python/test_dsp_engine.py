@@ -30,6 +30,7 @@ from card_with_an_engine import (
     CardWithAnEngine,
     Step,
     refused,
+    reset_it_alone,
 )
 from socpuppet.regs import dsp_engine_mailbox, tensor_engine
 from socpuppet.tensor_operations import (
@@ -52,6 +53,7 @@ from socpuppet.tensor_operations import (
     SELECT,
     SOFTMAX,
     UNARY,
+    UNARY_NEGATE,
     UNARY_SIGMOID,
 )
 from tensor_engines import DSP_ENGINE, why_there_is_no_dsp_engine
@@ -82,20 +84,31 @@ def a_card(**changes):
 
 def given(base, size):
     """How to add an engine that is given that memory, whatever there is."""
-    return lambda platform: platform.add(
-        "engine", sp.DspEngine(memory_base=base, memory_size=size)
+    return lambda platform, name: platform.add(
+        name, sp.DspEngine(memory_base=base, memory_size=size)
     )
 
 
 def with_more_memory(base, size, add):
     """How to `add` an engine to a card with that memory as well."""
 
-    def add_both(platform):
+    def add_both(platform, name):
         more = platform.add("more", sp.Memory(size=size))
         platform.port("bus.target").placed.map(more.socket, base=base)
-        return add(platform)
+        return add(platform, name)
 
     return add_both
+
+
+def with_no_quantum(add):
+    """How to `add` an engine to a card no part of which runs ahead of the
+    rest."""
+
+    def add_it(platform, name):
+        platform.quantum = 0
+        return add(platform, name)
+
+    return add_it
 
 
 def the_engines(name):
@@ -764,6 +777,135 @@ class TestAListThatTakesTheCoreAWhile:
             yield from partway_through_a_long_list(card)
             yield from card.ask_for_a_reset()
             yield sp.wait(after)
+            yield sp.write32(A.address, SPAM)
+            ended = yield from card.carry_out([Step(COPY, [A], B)])
+            return ended, (yield sp.read32(B.address))
+
+        assert card.play(part()) == (DONE, SPAM)
+
+
+def beside_one_that_lets_go(at):
+    """How to add a DSP engine to a card where somebody else lets go of the
+    engine's RESET at that time."""
+
+    def lets_go():
+        yield sp.wait(at)
+        yield sp.write32(ENGINE_BASE + tensor_engine.RESET, 0)
+
+    def add(platform, name):
+        another = platform.add("another", sp.ScriptedBusMaster(lets_go))
+        bus = platform.port("bus.target").placed
+        platform.connect(another.socket, bus.add_input())
+        return DSP_ENGINE.add(platform, name)
+
+    return add
+
+
+class TestAResetOfItsOwn:
+    """It has to reach a core that has run ahead of it, or is in the middle of
+    an access, and nothing of what that core does then may count."""
+
+    @pytest.mark.parametrize(
+        ("add", "steps", "every"),
+        [
+            # The list lasts for several quanta, 100 us each: the core may be
+            # one ahead, and seem to take no time over anything shorter.
+            pytest.param(
+                DSP_ENGINE.add, LONG_LIST[:300], sp.us(3), id="far ahead"
+            ),
+            # Each of the core's accesses waits here until its time has come,
+            # the one that says that the list is done among them.
+            pytest.param(
+                with_no_quantum(DSP_ENGINE.add),
+                LONG_LIST[:20],
+                sp.ns(300),
+                id="in the middle of an access",
+            ),
+        ],
+    )
+    def test_at_any_moment_of_a_list_is_followed_by_the_next(
+        self, add, steps, every
+    ):
+        # Two writes with no time between them, and then a list at once, all
+        # through the list that is reset and up to its very end.
+        card = a_card(add=add)
+
+        def part(after, value):
+            yield sp.write32(A.address, value)
+            yield sp.write32(B.address, 0)
+            yield from card.start(steps)
+            yield sp.wait(after)
+            before = yield from card.read(tensor_engine.STATUS)
+            yield from reset_it_alone(card)
+            ended = yield from card.carry_out([Step(COPY, [A], B)])
+            return before, ended, (yield sp.read32(B.address))
+
+        before = tensor_engine.STATUS_BUSY
+        number = 0
+        while before == tensor_engine.STATUS_BUSY:
+            after = every * number
+            before, *followed = card.play(part(after, SPAM + number))
+            assert followed == [DONE, SPAM + number], (
+                f"A reset {after / sp.us(1):g} us into the list."
+            )
+            number += 1
+        assert number > 50, "The list was too short to tell."
+
+    def test_of_no_time_at_all_is_one_all_the_same(self):
+        # Two that write in one instant, so that nothing in the engine has a
+        # turn between the two writes.
+        then = sp.us(500)
+        card = a_card(add=beside_one_that_lets_go(then))
+
+        def part():
+            yield from partway_through_a_long_list(card)
+            yield sp.wait(then - card.platform.time)
+            yield from card.write(tensor_engine.RESET, tensor_engine.RESET_HELD)
+            yield sp.write32(A.address, SPAM)
+            ended = yield from card.carry_out([Step(COPY, [A], B)])
+            return ended, (yield sp.read32(B.address))
+
+        assert card.play(part()) == (DONE, SPAM)
+
+    def test_has_it_write_nothing_more(self):
+        length = 0x4_0000
+        card = a_card()
+
+        def part():
+            yield sp.write(TENSORS, b"\xff" * length)
+            to = TENSORS + length
+            yield from card.start(
+                [
+                    Step(
+                        UNARY,
+                        [At(TENSORS, length)],
+                        At(to, length),
+                        [UNARY_NEGATE],
+                    )
+                ]
+            )
+            yield sp.wait(sp.us(200))
+            yield from card.write(tensor_engine.RESET, tensor_engine.RESET_HELD)
+            at_once = yield sp.read(to, length)
+            yield sp.wait(sp.ms(5))
+            held = yield sp.read(to, length)
+            yield from card.write(tensor_engine.RESET, 0)
+            yield sp.wait(sp.ms(5))
+            return at_once, held, (yield sp.read(to, length))
+
+        at_once, held, after = card.play(part())
+
+        assert bytes(4) != at_once[:4]
+        assert at_once[-4:] == bytes(4), "The step was done before the reset."
+        assert at_once == held == after
+
+    def test_mends_firmware_that_goes_round_in_circles(self):
+        card = a_card(load=_load_the_firmware_with_accidents)
+
+        def part():
+            yield from card.start([Step(LOOP, [], C)])
+            yield sp.wait(sp.ms(1))
+            yield from reset_it_alone(card)
             yield sp.write32(A.address, SPAM)
             ended = yield from card.carry_out([Step(COPY, [A], B)])
             return ended, (yield sp.read32(B.address))

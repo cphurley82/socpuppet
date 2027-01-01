@@ -550,8 +550,8 @@ def stand_in_with(operations):
     """The stand-in, with a table of the test's."""
     return EngineUnderContract(
         name="the stand-in, with a table of the test's",
-        add=lambda platform: platform.add(
-            "engine", sp.TensorEngine(operations=operations)
+        add=lambda platform, name: platform.add(
+            name, sp.TensorEngine(operations=operations)
         ),
         operations=frozenset(operations),
     )

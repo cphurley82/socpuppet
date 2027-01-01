@@ -16,7 +16,7 @@ from tensor_engines import (
 
 AN_ENGINE = EngineUnderContract(
     name="the spam engine",
-    add=lambda platform: None,
+    add=lambda platform, name: None,
     operations=frozenset({COPY}),
     has=frozenset({WAIT}),
 )

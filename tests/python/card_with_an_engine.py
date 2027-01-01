@@ -13,6 +13,7 @@ is on the script's one bus, so that the script can set the link up and look at
 either memory.
 """
 
+import copy
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
@@ -23,6 +24,7 @@ from socpuppet.boards.accelerator_card import (
     FRONTEND_BASE,
     MEMORY_BASE,
     PORT_BASE,
+    engine_base,
 )
 from socpuppet.regs import (
     accelerator_rings,
@@ -422,7 +424,9 @@ def reset_it_alone(card):
 
 
 class CardWithAnEngine(CardBench):
-    """A card built around one engine, which may be any of the contract's."""
+    """A card built around one engine, which may be any of the contract's, or
+    around several of it. The CPU's parts drive engine 0, and those of `of(n)`
+    engine n."""
 
     def __init__(
         self,
@@ -431,6 +435,7 @@ class CardWithAnEngine(CardBench):
         joined: bool = False,
         traced: bool = False,
         memory_size: int = MEMORY_SIZE,
+        engines: int = 1,
     ) -> None:
         """With `joined`, the card has a scale-up port, and there is another
         card across the link, once `join` has been played. With `traced`, what
@@ -442,15 +447,21 @@ class CardWithAnEngine(CardBench):
         memory = platform.add("memory", sp.Memory(size=memory_size))
         # 💡 What resets a card is its frontend, as its host asks.
         frontend = platform.add("frontend", sp.AcceleratorFrontend())
-        self.placed_engine = placed = engine.add(platform)
+        all_placed = [
+            engine.add(platform, f"engine{number or ''}")
+            for number in range(engines)
+        ]
+        # The CPU hears the first, and the rest have only its bus.
+        self.placed_engine = placed = all_placed[0]
         platform.connect(cpu.socket, bus.target)
         bus.map(memory.socket, base=MEMORY_BASE)
-        bus.map(placed.cpu, base=ENGINE_BASE)
         bus.map(frontend.cpu, base=FRONTEND_BASE)
         bus.map(frontend.bar0, base=BAR0)
-        platform.connect(placed.local, bus.add_input(), trace=traced)
+        for number, each in enumerate(all_placed):
+            bus.map(each.cpu, base=engine_base(number))
+            platform.connect(each.local, bus.add_input(), trace=traced)
+            platform.connect(frontend.card_reset, each.reset)
         platform.connect(placed.irq, cpu.irq)
-        platform.connect(frontend.card_reset, placed.reset)
         if joined:
             port = platform.add("port", sp.ScaleUpPort())
             bus.map(port.cpu, base=PORT_BASE)
@@ -459,4 +470,11 @@ class CardWithAnEngine(CardBench):
                 platform.connect(placed.remote, port.engine)
             self._add_another_card(bus, port)
         platform.build()
-        engine.load(platform, placed)
+        for each in all_placed:
+            engine.load(platform, each)
+
+    def of(self, number: int) -> "CardWithAnEngine":
+        """The same card, for parts that drive engine `number`."""
+        same = copy.copy(self)
+        same._registers = engine_base(number)
+        return same

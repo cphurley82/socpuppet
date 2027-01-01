@@ -50,6 +50,12 @@ class DspCore : public sc_core::sc_module {
   DspCore(const sc_core::sc_module_name& name, const DspCoreConfig& config);
   ~DspCore() override;
 
+  // Whether the core is in reset: from when it hears of one until it is
+  // about to start again. An access that it had begun before may still come
+  // out of `socket` meanwhile, and none that it begins after.
+  bool InReset() const { return in_reset_; }
+  const sc_core::sc_event& InResetChanged() const { return in_reset_changed_; }
+
   // SystemC's last chance to bind a port. By now we know whether anyone
   // connected the inputs.
   void before_end_of_elaboration() override;
@@ -70,6 +76,8 @@ class DspCore : public sc_core::sc_module {
   // What an input left unconnected is bound to.
   sc_core::sc_signal<bool> tied_low_{"tied_low"};
   std::unique_ptr<Core> core_;
+  bool in_reset_ = false;
+  sc_core::sc_event in_reset_changed_;
 };
 
 }  // namespace socpuppet

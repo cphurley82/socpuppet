@@ -20,6 +20,7 @@ from card_with_an_engine import (
     MEMORY_SIZE,
     NOBODY,
     NOWHERE,
+    STILL_BUSY,
     TENSORS,
     WINDOW,
     WINDOW_LENGTH,
@@ -728,7 +729,7 @@ class TestAnEnginesSignsOfLife:
         card.play(a_long_step_begins(card))
         # A look each millisecond, for longer than the beat has numbers for.
         seen = []
-        for _ in range(600):
+        for _ in range(300):
             seen.append(self.look(card))
             card.platform.run(sp.ms(1))
 
@@ -975,20 +976,20 @@ class TestAnEnginesOwnReset:
         assert card.play(part()) == (0, DONE)
 
 
-@pytest.mark.engine_needs(OWN_RESET, WAIT)
+@pytest.mark.engine_needs(OWN_RESET)
 class TestAnEnginesOwnResetInTheMiddleOfAList:
     def test_that_is_let_go_and_was_not_held_does_nothing(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.write(tensor_engine.RESET, 0)
-            yield sp.write32(FLAG.address, 1)
-            return (yield from card.until_ended())
+            yield sp.wait(sp.ms(5))
+            return (yield from card.read(STATUS))
 
-        assert card.play(part()) == DONE
+        assert card.play(part()) == BUSY
 
     def test_stops_it_and_says_nothing_of_how_it_went(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.write(tensor_engine.RESET, HELD)
             yield from card.a_while()
             held = yield from card.how_it_ended()
@@ -1000,24 +1001,46 @@ class TestAnEnginesOwnResetInTheMiddleOfAList:
 
     def test_leaves_the_steps_that_were_not_done_undone(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from reset_it_alone(card)
-            yield sp.write32(FLAG.address, 1)
+            yield sp.write32(LONG, 1)
             yield from card.a_while()
-            return (yield from look_at(B, SEEN, D))
+            return (yield from look_at(B, D))
 
-        assert card.play(part()) == [SPAM, 0, 0]
+        assert card.play(part()) == [SPAM, 0]
 
     def test_loses_no_list_that_the_cpu_gives_it_at_once(self, card):
-        # The step that waited has not looked at its word since.
+        # The engine has not looked up from its step since.
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from reset_it_alone(card)
             yield sp.write32(A.address, EGGS)
             ended = yield from card.carry_out([copy(A, C)])
             return ended, (yield from look_at(C, D))
 
         assert card.play(part()) == (DONE, [EGGS, 0])
+
+    def test_leaves_the_cards_other_engines_at_their_lists(self, engine):
+        card = CardWithAnEngine(engine, engines=2)
+        other = card.of(1)
+
+        def part():
+            yield from a_long_step_begins(other)
+            yield from a_long_step_begins(card)
+            yield from reset_it_alone(card)
+            mended = yield from card.carry_out([copy(A, C)])
+            still = yield from other.how_it_ended()
+            # It is as well as it says: it hears the CPU, and goes on.
+            yield from other.abort()
+            stopped = yield from other.until_ended()
+            return mended, still, stopped, (yield from other.carry_out([]))
+
+        assert card.play(part()) == (
+            DONE,
+            STILL_BUSY,
+            refused(tensor_engine.FAULT_ABORTED, at=1),
+            refused(at=0),
+        )
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,7 @@ the contract by adding it here, and nowhere else:
 
     EngineUnderContract(
         name="the DSP engine",
-        add=lambda platform: platform.add("engine", ...),
+        add=lambda platform, name: platform.add(name, ...),
         load=lambda platform, engine: platform.load_elf(...),
         operations=frozenset({tensor_operations.COPY, ...}),
         has=frozenset({WAIT}),
@@ -69,9 +69,10 @@ class EngineUnderContract:
 
     #: What the tests' names and the skips call it.
     name: str
-    #: Adds it to a platform that is being described. What it returns has the
-    #: engine's ports: `cpu`, `local`, `remote`, `irq` and `reset`.
-    add: Callable[[sp.Platform], Any]
+    #: Adds it, by that name, to a platform that is being described. What it
+    #: returns has the engine's ports: `cpu`, `local`, `remote`, `irq` and
+    #: `reset`.
+    add: Callable[[sp.Platform, str], Any]
     #: The numbers of the standard operations it has.
     operations: frozenset[int]
     #: Which of `EVERYTHING` it has.
@@ -114,18 +115,18 @@ class EngineUnderContract:
 #: 🎭 The stand-in, whose arithmetic is numpy's.
 STAND_IN = EngineUnderContract(
     name="the stand-in",
-    add=lambda platform: platform.add(
-        "engine", sp.TensorEngine(operations=tensor_operations.OPERATIONS)
+    add=lambda platform, name: platform.add(
+        name, sp.TensorEngine(operations=tensor_operations.OPERATIONS)
     ),
     operations=frozenset(tensor_operations.OPERATIONS),
 )
 
 
-def _add_a_dsp_engine(platform):
+def _add_a_dsp_engine(platform, name):
     """Adds one that is given the whole of the card's memory."""
     memory = platform.port("memory.socket").placed.component
     return platform.add(
-        "engine",
+        name,
         sp.DspEngine(memory_base=MEMORY_BASE, memory_size=memory.size),
     )
 
@@ -164,8 +165,7 @@ DSP_ENGINE = EngineUnderContract(
     add=_add_a_dsp_engine,
     load=lambda platform, engine: engine.load_firmware(),
     operations=frozenset(tensor_operations.OPERATIONS),
-    # 🚧 Its own reset comes with M80 (docs/roadmap.md).
-    has=frozenset({SIGNS_OF_LIFE}),
+    has=frozenset({SIGNS_OF_LIFE, OWN_RESET}),
     # The most any answer has been seen to be off is under a tenth of it.
     tolerance=1e-5,
     long_step=_LONG_ATTENTION,
