@@ -10,11 +10,14 @@ libvfio-user.
 
 from __future__ import annotations
 
+import contextlib
+import signal
 import struct
 import tempfile
 
 import pytest
 
+from processes import start_python
 from socpuppet import _core
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator_card import (
@@ -125,6 +128,28 @@ class TestWhenAProgramDrivesACardThatBootsFromIt:
         assert as_a_client_of_a_card(program, boot=from_host) == Y
 
 
+class TestWhenAProgramIsKilledWithTheCardOpen:
+    """It said nothing to the card, which it leaves enabled."""
+
+    def test_the_card_runs_the_next_programs_job(self):
+        def program(socket):
+            killed = start_python(f"""
+                import os, signal
+                from test_vfio_user_client import *
+
+                with opened_card({str(socket)!r}) as (host, card):
+                    host.carry_out(card.load(matrices().image()))
+                    os.kill(os.getpid(), signal.SIGKILL)
+            """)
+            _, said = killed.communicate(timeout=PATIENCE)
+            assert killed.returncode == -signal.SIGKILL, said
+            with opened_card(socket) as (host, card):
+                handle = host.carry_out(card.load(matrices().image()))
+                return host.carry_out(card.run(handle, X, len(Y)))
+
+        assert as_a_client_of_a_card(program) == Y
+
+
 class TestWhenTheSharedMemoryIsBiggerThanAHugePage:
     def test_a_job_whose_program_and_input_fill_it_is_answered(self):
         # A row of ones times a column of ones, each more than a huge page.
@@ -154,6 +179,18 @@ class TestWhenTheSharedMemoryIsBiggerThanAHugePage:
                 return host.carry_out(card.run(handle, ones, 4))
 
         assert as_a_client_of_a_card(client) == floats(count)
+
+
+@contextlib.contextmanager
+def opened_card(socket):
+    """The card at `socket`, enabled, and the host that drives it."""
+    with (
+        VfioUserFunction(socket) as function,
+        SharedMemory(MEMORY_SIZE) as memory,
+    ):
+        function.share(memory)
+        host = UserSpaceHost(memory)
+        yield host, host.open_card(function, memory_size=MEMORY_SIZE)
 
 
 def as_a_client_of_a_card(program, *, boot=None):

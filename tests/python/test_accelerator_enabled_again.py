@@ -10,9 +10,11 @@ is made to take some over each thing: `taking_its_time`. The real one, the
 Zephyr application, takes some as it is.
 """
 
+import numpy as np
 import pytest
 
 import socpuppet as sp
+from accelerator_mlp import BATCH, INPUT_LENGTH, OUTPUT_LENGTH, OUTPUTS, Mlp
 from card_kinds import STAND_IN, ZEPHYR, programs_of, taking_its_time
 from channel_host import ChannelHost
 from socpuppet.accelerator_messages import Request
@@ -107,6 +109,39 @@ class TestWhenTheHostDisablesTheCardBeforeItsEnablingIsHeard:
             )
 
         assert set(a_closed_card_has(steps)) == {0xA5}
+
+
+class TestWhenAHostFindsTheCardAsAHostThatDiedLeftIt:
+    """Enabled, with a program in it, and a run of it under way."""
+
+    @pytest.mark.parametrize("kind", [STAND_IN, ZEPHYR])
+    def test_its_own_program_is_loaded_and_run(self, kind, firmware):
+        mlp, half = Mlp(seed=1), RAM_SIZE // 2
+        data = bytes(INPUT_LENGTH)
+        outputs = []
+
+        def host():
+            died = yield from bring_up_the_card(memory_size=half)
+            handle = yield from died.load(mlp.program.image())
+            yield from died.execute(handle, data, OUTPUT_LENGTH)
+
+            card = yield from bring_up_the_card(
+                memory=RAM_BASE + half, memory_size=half
+            )
+            handle = yield from card.load(mlp.program.image())
+            outputs.append((yield from card.run(handle, data, OUTPUT_LENGTH)))
+
+        programs = programs_of(kind, firmware)
+        board = accelerator(
+            host=host, firmware=programs.script, boot=programs.boot
+        )
+        board.platform.build()
+        programs.load(board.platform, board.card)
+        board.platform.run_until(lambda: bool(outputs), timeout=sp.s(5))
+
+        assert outputs, "The second host was not answered."
+        answer = np.frombuffer(outputs[0], dtype="<f4").reshape(BATCH, OUTPUTS)
+        np.testing.assert_allclose(answer, mlp.numpy(data), rtol=1e-5)
 
 
 def is_ready_in_the_end(channel):
