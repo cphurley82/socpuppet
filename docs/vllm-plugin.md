@@ -167,11 +167,11 @@ On a card with one engine nothing changes: vLLM borrows it for each run, since t
   NoEngine: The accelerator card has no idle engine to set aside for the program (NO_ENGINE): …
   ```
 
-  Nothing waits for one. Start vLLM again once a neighbour has let its engine go, or give the cards more. 🚧 A test holds the program to that, and not yet a whole vLLM: over vfio-user no neighbour can be there first, as the end of this section says.
+  Nothing waits for one. Start vLLM again once a neighbour has let its engine go, or give the cards more. Linux in the QEMU guest is where [a test starts vLLM on such a card](vllm-in-the-guest.md#two-vllms-on-one-card).
 - **A mended program asks again.** A card that is reset forgets the activation with the program, and the rank activates it as it loads it. If a neighbour was quicker, the step is tried again as after any fault, and in the end its requests fail with `NO_ENGINE`. The next request asks anew.
 - **vLLM of one rank passes nothing to other cards.** With `tensor_parallel_size=1` its graph has no collective in it, and its program exports none of the card's memory. So it leaves the card's [one window](models/card-engines.md) to a split model's program beside it.
 
-`socpuppet_vllm.generate` says what each rank's program is, as `programs`: its entries, the numbers of its engines, whether it exports memory, and the room its collectives want for a peer. The tests are in `tests/python/test_vllm_on_cards.py` and `test_vllm_program.py`. 🚧 Two vLLMs on one card need two programs to have it open, and over vfio-user a card's socket takes one client at a time, and one that closes the card on its way out leaves every engine idle: that is for [a Linux of the cards' own](vllm-in-the-guest.md).
+`socpuppet_vllm.generate` says what each rank's program is, as `programs`: its entries, the numbers of its engines, whether it exports memory, and the room its collectives want for a peer. The tests are in `tests/python/test_vllm_on_cards.py` and `test_vllm_program.py`. **[Two vLLMs on one card](vllm-in-the-guest.md#two-vllms-on-one-card)** need two programs to have it open, which 🐧 the card's driver lets them, in the QEMU guest. Over vfio-user a card's socket takes one client at a time.
 
 ## On a grid of sixteen
 

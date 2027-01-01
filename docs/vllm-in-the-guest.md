@@ -14,11 +14,12 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest nineteen times with the blade's four cards, and then seventeen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's nineteen:
+The test boots the guest twenty-one times with the blade's four cards, and then seventeen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's twenty-one:
 
 - **Four serve one request**: with 🎭 the stand-in for the cards' firmware, with their Zephyr firmware, with the stand-in and [no cache on the cards](vllm-plugin.md#the-whole-context-behind-an-option) (`serve_a_prompt.py --whole-context`), and with the stand-in and one data channel a card, which is the worker's, so that the operator [lets the cards go](#cards-with-data-channels) as it does cards with none.
 - **Two more do the same with [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)**.
 - **Thirteen have [something go wrong](#when-a-card-or-a-link-fails)**, two of them with the cards on five cores, one with [cards that have no flash](#cards-with-no-flash), and two with [cards that several programs share](#cards-with-data-channels).
+- **Two have [two vLLMs](#two-vllms-on-one-card)** at once, one on each firmware, which share a card.
 
 What the second prints:
 
@@ -151,6 +152,34 @@ beside vLLM, on card 1, 130 of 130 multiplies were right
 ```
 
 The line that is new is `did give card 2 its ID`. The operator has asked the card who it is, found it nameless, and named it, where above it could not ask and the worker did it ([who does what](vllm-plugin.md#when-the-operator-keeps-its-cards)). Both of vLLM's answers have the CPU's tokens, and every one of the other program's products is right.
+
+### Two vLLMs on one card
+
+🌱 A server's cards cost too much to be kept for one model. Here two vLLMs, neither knowing of the other, have a card in common. Each card has two [engines](models/card-engines.md), the part that does the arithmetic, and three data channels: the operator's, and one for a worker of each vLLM. **spam** has the model split across the four cards, and **eggs** has it whole on card 0, where a vLLM of one rank goes. `tools/vllm_guest/serve_from_a_shared_card.py` plays four scenes:
+
+1. **No engine to have.** Another program has both engines of card 0, and vLLM is started. It ends as it starts, with the card's own words in what it wrote:
+
+   ```text
+   another program has the 2 engines of card 0
+   …
+   NoEngine: The accelerator card has no idle engine to set aside for the program (NO_ENGINE): …
+   …
+   vLLM ended 1 as it started
+   ```
+
+2. **Both are asked at once.** Each answers with the CPU's tokens, and each of their programs has an engine of card 0 of its own, which vLLM's process says (shortened here):
+
+   ```text
+   spam: {…, "tokens": [29889, 739, …], …, "programs": [{…, "engines": [1], "exports": true, …}, …]}
+   eggs: {…, "tokens": [29889, 739, …], …, "programs": [{…, "engines": [0], "exports": false, …}]}
+   ```
+
+3. **Card 0 is reset under both**, once spam's cards are at work. The operator mends the link and the routes and gives the card its ID, each vLLM's worker loads its own program and has it activated, and both answers have the same tokens as before.
+4. **Card 0 is reset again, and spam alone is asked.** eggs has nothing to do, so its worker has not seen to the card yet. spam is answered all the same, and then eggs is asked, and is too. 💡 The operator waits for the word of the workers that are in the middle of a step, and of no others ([how it knows](vllm-plugin.md#when-a-card-or-a-link-fails)): `heard every worker with a step to do say its card is well`.
+
+⚠️ **They share the fabric's generation too.** Whatever goes wrong with either's step opens the next one, and the other's runs are stopped and done again. A card that is reset is a fault of both. But one vLLM whose step fails for a reason of its own, such as being refused an engine after a reset, costs the other a restart of its step each time it tries, and a step is tried three times.
+
+🎓 The guest has 12 GiB of memory for them, and sets 1 GiB aside for the driver, since eggs's program is 170 MB in one piece.
 
 ### Cards with no flash
 

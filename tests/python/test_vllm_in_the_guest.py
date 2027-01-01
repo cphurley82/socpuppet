@@ -37,6 +37,13 @@ the card that was reset its ID itself, while another program has a job of its
 own on another of the cards.
 With one data channel a card, which is its
 worker's, the operator lets the cards go, as it does cards with none.
+
+And on cards with two engines each, two vLLMs share card 0
+(tools/vllm_guest/serve_from_a_shared_card.py): one has the model split four ways, and
+the other has it whole. A vLLM must not start while another program has both
+engines, and must say why. The two must each have an engine of their own, and
+answer with the CPU's tokens, card 0 reset under both of them, and
+under one while the other has nothing to do.
 With KVM where /dev/kvm opens, and QEMU's own translation where it does
 not, where it takes minutes.
 
@@ -175,6 +182,20 @@ BLADE = Guest(
     arguments=f'/{MODEL_TAG} --prompt "{PROMPT}" --tokens {TOKENS} '
     f"--tensor-parallel {CARDS}",
 )
+#: The guest two vLLMs serve in: seven processes that import PyTorch and vLLM,
+#: and one program that is the model whole, 170 MB, in one piece.
+TWO_VLLMS = Guest(
+    memory_mib=12288,
+    cpus=8,
+    cma_mib=1024,
+    program=REPO / "tools" / "vllm_guest" / "serve_from_a_shared_card.py",
+    arguments=f'/{MODEL_TAG} --prompt "{PROMPT}" --tokens {TOKENS}',
+)
+#: The card they share, a vLLM of one rank having the first; how many engines
+#: each card has; and its memory: room for the model whole beside a quarter.
+SHARED_BY_VLLMS = 0
+ENGINES = 2
+MEMORY_FOR_TWO = 512 * MiB
 #: A grid of sixteen cards, 4 by 4, each with room for its sixteenth of
 #: smol_llama-220M-GQA, a program of 56 MB, whole.
 ROWS, COLUMNS = 4, 4
@@ -465,6 +486,24 @@ def served_with_the_cards_shared(cards_run, firmware, model) -> Served:
         cards_running(cards_run, firmware, channels=3),
         model,
         f"--reset-card {UNLUCKY} --mid-request --beside {SHARED}",
+    )
+
+
+@pytest.fixture(scope="class")
+def served_by_two_vllms(cards_run, firmware, model) -> Served:
+    """What the guest said, two vLLMs sharing card `SHARED_BY_VLLMS`, which is
+    reset under both. Each card has a data channel for the operator and one
+    for a worker of each vLLM."""
+    return served(
+        cards_running(
+            cards_run,
+            firmware,
+            channels=3,
+            engines=ENGINES,
+            memory_size=MEMORY_FOR_TWO,
+        ),
+        model,
+        guest=TWO_VLLMS,
     )
 
 
@@ -977,6 +1016,62 @@ class TestWhenTheOperatorInTheGuestKeepsTheCardsBesideVllmsWorkers:
 
 
 @pytest.mark.platform(scope="class")
+class TestWhenTwoVllmsInTheGuestShareACard:
+    def test_one_that_finds_no_idle_engine_does_not_start_and_says_why(
+        self, served_by_two_vllms
+    ):
+        run, ended = served_by_two_vllms, "guest: vLLM ended 1 as it started"
+
+        assert ended in run.said, run.tail()
+        before = run.said[: run.said.index(ended)]
+        assert any("NoEngine: " in line for line in before), run.tail()
+
+    # 💡 Before a reset, across one, and after another that spam alone was
+    # asked across: it did not wait for eggs, which had nothing to do.
+    def test_each_answers_with_the_cpus_tokens_whenever_the_card_is_reset(
+        self, served_by_two_vllms, cards_run, record_property
+    ):
+        run = served_by_two_vllms
+
+        record_property(
+            "report", mending_report(f"{cards_run}, two vLLMs on a card", run)
+        )
+        for vllm in ("spam", "eggs"):
+            assert [each["tokens"] for each in answers_of(vllm, run)] == (
+                [REFERENCE] * 3
+            ), run.tail()
+
+    def test_each_has_an_engine_of_the_card_at_every_answer(
+        self, served_by_two_vllms
+    ):
+        run = served_by_two_vllms
+
+        # 💡 spam's program on card 0 is its rank 0's, and eggs has one rank.
+        engines = [
+            sorted(
+                of_spam["programs"][SHARED_BY_VLLMS]["engines"]
+                + of_eggs["programs"][0]["engines"]
+            )
+            for of_spam, of_eggs in zip(
+                answers_of("spam", run), answers_of("eggs", run), strict=True
+            )
+        ]
+        assert engines == [list(range(ENGINES))] * 3, run.tail()
+
+    def test_the_operator_gives_the_card_its_id_after_each_reset(
+        self, served_by_two_vllms
+    ):
+        run = served_by_two_vllms
+
+        given = [
+            line
+            for line in run.said
+            if line.startswith(f"guest: did give card {SHARED_BY_VLLMS} its ID")
+        ]
+        assert len(given) == 2, run.tail()
+
+
+@pytest.mark.platform(scope="class")
 class TestWhenTheCardsInTheGuestHaveOneDataChannelEach:
     # 🎓 The operator needs a channel of its own to keep a card, and a card's
     # one channel is its worker's.
@@ -1214,10 +1309,16 @@ class Served(NamedTuple):
 
 
 def cards_running(
-    cards_run: str, firmware, *, channels: int = 0
+    cards_run: str,
+    firmware,
+    *,
+    channels: int = 0,
+    engines: int = 1,
+    memory_size: int = CARD_MEMORY,
 ) -> GuestAcceleratorBoard:
     """The board, built: four cards with room for the model, and the switch.
-    Each card has so many data `channels`.
+    Each card has so many data `channels` and tensor `engines`, and
+    `memory_size` bytes of memory.
 
     The cards run their Zephyr firmware, from their ROMs, as a card that is
     reset needs, or 🎭 the stand-in for it.
@@ -1230,8 +1331,9 @@ def cards_running(
         else [scripted_firmware().script for _ in range(CARDS)],
         boot=from_rom if zephyr else None,
         scale_up=True,
-        memory_size=CARD_MEMORY,
+        memory_size=memory_size,
         channels=channels,
+        engines=engines,
     )
     board.platform.build()
     if zephyr:
@@ -1459,6 +1561,16 @@ def answers(run: Served) -> list[dict]:
         pytest.fail("An answer was no JSON. The guest said:\n" + run.tail())
 
 
+def answers_of(vllm: str, run: Served) -> list[dict]:
+    """Each answer of one of two vLLMs, `spam` or `eggs`."""
+    before = f"guest: {vllm}: "
+    return [
+        json.loads(line.removeprefix(before))
+        for line in run.said
+        if line.startswith(before)
+    ]
+
+
 def writes_across_the_link(run: Served) -> list[list[int]]:
     """How many writes each card had sent across the link, by each answer.
 
@@ -1529,7 +1641,7 @@ def mending_report(cards_run: str, run: Served) -> str:
     """What the operator saw and did between vLLM's two answers."""
     return "\n".join(
         [
-            "🐧 vLLM in the guest, asked twice, something going wrong, "
+            "🐧 vLLM in the guest, asked again, something going wrong, "
             f"{cards_run}:",
             *(
                 f"   {line.removeprefix('guest: ')}"
@@ -1538,6 +1650,7 @@ def mending_report(cards_run: str, run: Served) -> str:
                     (
                         *("{", "guest: fault", "guest: heard", "guest: across"),
                         *("guest: saw", "guest: did", "guest: beside"),
+                        *("guest: spam: ", "guest: eggs: "),
                     )
                 )
             ),
