@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** The 🎭 engine says that it is alive, it can be reset by itself, and it fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it, and does nothing with the dump yet. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** The 🎭 engine says that it is alive, it can be reset by itself, and it fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. It takes a dump apart, and gives the card no room for one yet. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -377,7 +377,12 @@ What the user has to do depends on what their program keeps:
 
 - 🐧 **Under Linux both are the same today**: the card's driver passes the answers on and does not read them. It knows nothing of crashes until [it is taught to](#how-it-is-cut-up). So its line in the kernel's log is the one of a step that the engine refused, with no word of a crash, and it gives the card no room, so there is no dump.
 - **The runtime restarts nothing by itself**, for the reason the card does not: only the user knows what was lost.
-- 🚧 **`sp.CrashDump.from_bytes(data)`** takes a dump apart, from the file as well as from the runtime: `dump.reason`, `dump.step`, `dump.descriptors`, `dump.operands`. Printed, it is a page for a person.
+- **`sp.CrashDump.from_bytes(data)`** takes a dump apart, whoever has the bytes: the runtime, or a file. Printed, it is a page for a person. 🧵 To a script it is `dump.reason`, `dump.step` and the rest of [the first 64 bytes](#what-is-in-it), and then:
+  - `dump.descriptors`, the steps around the crash, each with its `number`, its `operation` and where its tensors are;
+  - `dump.operands`, by the operand's number, each with its `address`, the `data` that is here and how long the `whole` of it was, and `dump.result` in the same way;
+  - `dump.registers`, the engine's.
+
+  A section of a kind it does not know is passed over. Bytes that are no dump, or not the whole of one, are a `ValueError`.
 - 🚧 **`card.errors()`** has the records, and on the scripted host `card.crash_dumps` the last few dumps. Under Linux that list is empty, as `records` is, since both went to the kernel.
 
 ## How it is tested
