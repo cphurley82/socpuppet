@@ -92,6 +92,7 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `look_at_the_engines.py` | Shows [an engine for each of two users](#an-engine-of-ones-own) at Python's prompt, and none for a third |
 | `look_at_the_errors.py` | Shows [a card's errors](#the-cards-errors) at the console, and a card that dies, as [the lab](../labs/card-errors.md#10-linux-sees-to-it-) has it |
 | `look_at_a_crash.py` | Shows [a workload that crashes](#a-workload-that-crashes) at the console, and its dump in the kernel's collector, as [the lab](../labs/card-crashes.md#8-linux-keeps-the-dump-) has it |
+| `look_at_a_cards_heat.py` | Shows [how hot the card is](#how-hot-the-card-is) at the console, as [the lab](../labs/card-telemetry.md#9-linux-has-it-in-files-) has it |
 | `give_a_card_its_id.py` | Gives a card [its ID beside its users](#the-cards-id-beside-its-users), and everything that can be in the way of that |
 | `share_the_blade.py` | Has a fabric manager bring two cards up while a user of one has a run under way |
 | `hear_a_neighbour.py` | Has a card with data channels interrupt for a link to its neighbour |
@@ -567,7 +568,7 @@ with open("/sys/class/accel/accel0/device/hwmon/hwmon0/temp2_max_alarm") as alar
 
 💡 **When the files come.** The driver gives hwmon the card once its firmware has looked at the sensors for the first time, a moment after it has come up. So on a card that boots from its host they come after the boot. A card with no sensors, or with firmware from before there were any, has no files. If a `RESET` boots newer firmware, they come then.
 
-`tools/guest/watch_a_cards_heat.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_watches_a_cards_heat.py`.
+🧪 [The card telemetry lab](../labs/card-telemetry.md#9-linux-has-it-in-files-) does this at the guest's console. `tools/guest/watch_a_cards_heat.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_watches_a_cards_heat.py`.
 
 ### 🎭 The switch: its interrupt is the kernel's, its registers a program's
 

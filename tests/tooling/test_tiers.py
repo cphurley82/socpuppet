@@ -217,6 +217,7 @@ def test_dev_runs_what_quick_does_and_every_other_long_test(dev_tree):
         "example_card_crashes_linux",
         "example_card_engines_linux",
         "example_card_errors_linux",
+        "example_card_too_hot_linux",
         "example_card_users_linux",
     }
     # Between them the three run every Python test, and none twice.

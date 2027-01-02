@@ -2,8 +2,9 @@
 
 For the programs in the QEMU guest that a lab walks through
 (look_at_a_boot.py, look_at_the_users.py, look_at_the_engines.py,
-look_at_the_errors.py and look_at_a_crash.py), so that what the reader sees is
-what they would have typed: `#` at a root shell and `>>>` in Python.
+look_at_the_errors.py, look_at_a_crash.py and look_at_a_cards_heat.py), so that
+what the reader sees is what they would have typed: `#` at a root shell and
+`>>>` in Python.
 """
 
 import subprocess

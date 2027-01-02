@@ -1,6 +1,6 @@
 # The accelerator card's telemetry
 
-✅ **The card's side of this is built**, in the Zephyr firmware and in 🎭 its stand-in, a script in the place of the card's CPU: the registers, the sensors on their bus, what the messages say of them, and a firmware that looks at them. 🐧 The kernel's driver reads what it says, and so does 🧵 the runtime where it works the card's registers itself. 🚧 The runtime under Linux and the lab are left ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+✅ **The card's side of this is built**, in the Zephyr firmware and in 🎭 its stand-in, a script in the place of the card's CPU: the registers, the sensors on their bus, what the messages say of them, and a firmware that looks at them. 🐧 The kernel's driver reads what it says, and so does 🧵 the runtime where it works the card's registers itself. 🧪 [A lab](../labs/card-telemetry.md) warms a card up and breaks its sensors. 🚧 The runtime under Linux is left ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 ## What it stands for
 
@@ -274,7 +274,7 @@ except sp.CardTooHot:                                 # an sp.AcceleratorError
     ...                                               # wait, and run it again
 ```
 
-`examples/card_too_hot.py` has a card warm up and cool again, and gives it the same small job each time:
+`examples/card_too_hot.py` has a card warm up and cool again, and gives it the same small job each time. 🧪 [The card telemetry lab](../labs/card-telemetry.md) walks through it, and through what else it can do:
 
 ```bash
 uv run python examples/card_too_hot.py
@@ -334,7 +334,7 @@ Each piece builds and is tested without the next.
 | 3 | ✅ **The runtime** | `card.telemetry()`, `card.set_warning()`, `sp.CardTooHot`, limits that come back after a reset, a model on four cards when one is too hot |
 | 4 | ✅ **The Zephyr firmware** | The same suite again; that a load, a run and an abort take no longer while the bus is stuck; and that neither a card with a request always waiting nor one that is long at a single request takes a sensor to be silent |
 | 5 | ✅ **The kernel's driver** | In the QEMU guest: each file, a limit written and read back, `ENODATA` while the card is down, limits set again after a death, the log's lines, an alarm that wakes a program |
-| 6 | 🧪 **The lab** | A card warmed up a degree at a time under a user's runs, on stand-ins and then with 🐧 Linux's `hwmon` files beside it |
+| 6 | ✅ 🧪 **[The lab](../labs/card-telemetry.md)** | A card warmed up a degree at a time under a user's runs, on stand-ins and then with 🐧 Linux's `hwmon` files beside it |
 
 It needs [the card's errors](card-errors.md) and [the card's engines](card-engines.md), which are in, and its words and numbers follow on from those of [the card's crashes](card-crashes.md), whose firmware is being built.
 
