@@ -47,7 +47,7 @@
  */
 #define SP_MOST_DEATHS		3
 /* Room for a line about a record. */
-#define SP_LINE			160
+#define SP_LINE			256
 
 /* The card's own names. */
 static const char * const sp_sources[] = {
@@ -187,6 +187,32 @@ static int sp_errors_say_where(char *line, size_t size, u32 source, u32 where)
 	}
 }
 
+static const char * const sp_crashes[] = {
+	[ACCELERATOR_EVENT_ENGINE_CRASH_HUNG] = "hung",
+	[ACCELERATOR_EVENT_ENGINE_CRASH_DEAF] = "was deaf",
+	[ACCELERATOR_EVENT_ENGINE_CRASH_TRAPPED] = "trapped",
+	[ACCELERATOR_EVENT_ENGINE_CRASH_NONSENSE] = "made no sense",
+};
+
+/* Say in @line that @engine crashed, how, which is @crash, and at which step. */
+static int sp_errors_say_crash(char *line, size_t size, u32 engine, u32 crash,
+			       u32 step)
+{
+	int n = scnprintf(line, size, "engine %u ", engine);
+
+	if (crash == ACCELERATOR_EVENT_ENGINE_CRASH_RETIRED)
+		return n + scnprintf(line + n, size - n,
+				     "did not come back from its reset, and is used no more");
+	if (crash < ARRAY_SIZE(sp_crashes))
+		n += scnprintf(line + n, size - n, "%s", sp_crashes[crash]);
+	else
+		n += scnprintf(line + n, size - n, "crashed (reason %u)", crash);
+	if (step == ACCELERATOR_EVENT_WHERE_UNKNOWN)
+		return n + scnprintf(line + n, size - n,
+				     " at a step it could not say");
+	return n + scnprintf(line + n, size - n, " at step %u", step);
+}
+
 static const char *sp_errors_source(u32 source)
 {
 	return source < ARRAY_SIZE(sp_sources) ? sp_sources[source] :
@@ -204,6 +230,9 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 	u32 request = le32_to_cpu(record[ACCELERATOR_EVENT_REQUEST / sizeof(__le32)]);
 	u32 engine = le32_to_cpu(record[ACCELERATOR_EVENT_ENGINE / sizeof(__le32)]);
 	u32 reading = le32_to_cpu(record[ACCELERATOR_EVENT_READING / sizeof(__le32)]);
+	u32 crash = source == ACCELERATOR_EVENT_SOURCE_ENGINE ?
+			    FIELD_GET(ACCELERATOR_EVENT_ENGINE_CRASH_MASK, engine) :
+			    ACCELERATOR_EVENT_ENGINE_CRASH_NONE;
 	u32 missed = sequence - errors->last - 1;
 	char line[SP_LINE];
 	int n;
@@ -220,6 +249,11 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 	if (source == ACCELERATOR_EVENT_SOURCE_SENSOR)
 		n = sp_telemetry_say(errors->telemetry, line, sizeof(line),
 				     where, severity, reading);
+	else if (crash != ACCELERATOR_EVENT_ENGINE_CRASH_NONE)
+		n = sp_errors_say_crash(line, sizeof(line),
+					FIELD_GET(ACCELERATOR_EVENT_ENGINE_NUMBER_MASK,
+						  engine),
+					crash, where);
 	else
 		n = sp_errors_say_where(line, sizeof(line), source, where);
 	if (channel & ACCELERATOR_EVENT_CHANNEL_HIT)
@@ -229,8 +263,9 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 	if (request)
 		n += scnprintf(line + n, sizeof(line) - n,
 			       ", failed request %u", request);
-	/* The word says nothing of any other error. */
-	if (source == ACCELERATOR_EVENT_SOURCE_ENGINE || request)
+	/* The word says nothing of any other error, and a crash's line has it. */
+	if (crash == ACCELERATOR_EVENT_ENGINE_CRASH_NONE &&
+	    (source == ACCELERATOR_EVENT_SOURCE_ENGINE || request))
 		n += scnprintf(line + n, sizeof(line) - n, " on engine %u",
 			       FIELD_GET(ACCELERATOR_EVENT_ENGINE_NUMBER_MASK,
 					 engine));

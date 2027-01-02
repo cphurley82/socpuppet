@@ -11,6 +11,7 @@ They run where test_qemu_guest.py's do.
 
 from __future__ import annotations
 
+import re
 import struct
 from functools import partial
 
@@ -63,10 +64,54 @@ def what_the_guest_says(*scenes, channels=CHANNELS, script=None):
 @pytest.fixture(scope="class")
 def scenes():
     """The scenes of a card with a channel for each of its users."""
-    return what_the_guest_says("given_back")
+    # ⚠️ The log takes ten errors of a kind in five seconds: what is said of it
+    # comes before the many crashes of the last. The first has to be first: it
+    # is known by its number, 1.
+    return what_the_guest_says(
+        "a_crash",
+        "a_hang",
+        "given_back",
+        "beside_a_neighbour",
+    )
 
 
 @pytest.mark.platform(scope="class")
 class TestWhenAWorkloadInTheGuestCrashes:
+    def test_its_user_is_told_by_the_runs_answer(self, scenes):
+        assert scenes["the run"] == ["CRASHED"]
+
+    def test_it_takes_no_more_runs_until_it_is_restarted(self, scenes):
+        assert scenes["the next run"] == ["CRASHED"]
+
+    def test_its_user_has_it_back_by_a_restart(self, scenes):
+        assert scenes["once restarted"] == ["right"]
+
+    def test_it_is_one_line_in_the_log(self, scenes):
+        [line] = scenes["the log"]
+
+        assert re.fullmatch(
+            "error 1: ENGINE CONTAINED, engine 0 trapped at step 1, hit "
+            "channel 1, failed request [0-9]+",
+            line,
+        )
+
+    def test_it_is_counted_as_an_engines_error(self, scenes):
+        assert scenes["counted"] == ["1"]
+
+    def test_an_engine_that_hung_is_said_to_have(self, scenes):
+        [line] = scenes["a hang"]
+
+        assert "ENGINE CONTAINED, engine 0 hung at step 1, hit channel" in line
+
+    def test_its_neighbours_runs_are_answered_all_the_while(self, scenes):
+        assert scenes["eggs runs"] == ["right", "right", "right"]
+
+    def test_its_neighbour_sleeps_on_in_a_call_that_does_not_fail(self, scenes):
+        assert scenes["eggs sleeps"] == ["asleep"]
+        assert scenes["eggs's call"] == ["nothing"]
+
+    def test_it_runs_as_ever_after_many_crashes(self, scenes):
+        assert scenes["spam, after all that"] == ["right"]
+
     def test_once_restarted_and_deactivated_it_cannot_be_run(self, scenes):
         assert scenes["given back"] == ["ENOENT"]
