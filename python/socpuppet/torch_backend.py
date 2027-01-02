@@ -55,9 +55,13 @@ from socpuppet.collectives import (
 )
 from socpuppet.errors import (
     AcceleratorError,
+    CardMemoryError,
+    CardTooHot,
     CardWasReset,
+    CollectiveError,
     NoEngine,
     StaleHandle,
+    WorkloadCrashed,
 )
 from socpuppet.lowering import Collectives, Lowered, LoweringError, lower
 from socpuppet.user_space import UserSpaceHost
@@ -73,6 +77,13 @@ _UNLOADED = (
     "The backend's program was unloaded, and the backend is sealed: a call "
     "does not load it again by itself, since what the program kept on the "
     "card is lost. Call the backend's load_again() if it can start afresh."
+)
+_CUT_SHORT = (
+    "A run of the backend's program was cut short, as its card or another of "
+    "its group's failed, and the backend is sealed: a call does not "
+    "load the program again by itself, since what it kept on the card, such "
+    "as a key-value cache, is lost. Call load_again() on the backend, or on "
+    "each of a group's `backends`, and start afresh: a cache from position 0."
 )
 _SEALED = (
     "torch.compile asked the cards' backend to compile the model again, and "
@@ -164,6 +175,11 @@ class CardBackend:
     again, for a new set of shapes, say, gives the engine back and asks for
     one, and another user may have it by then: one more reason to call the
     model with every shape first.
+
+    If a run is cut short half way, by a crash of its engine (WorkloadCrashed),
+    an error of the card's memory (CardMemoryError) or the card's heat
+    (CardTooHot), the next call loads the program again before it runs it,
+    unless the backend is sealed.
     """
 
     def __init__(
@@ -191,6 +207,9 @@ class CardBackend:
         #: it has an engine of its own.
         self._program: Handle | None = None
         self._activation: Activation | None = None
+        #: Whether a run of it was cut short, and left its memory as it was
+        #: at that moment: it is not to be run again as it is.
+        self._cut_short = False
         #: The input of the last call held back: the program's, in bytes;
         #: and which entry that call was of.
         self.held = b""
@@ -296,16 +315,25 @@ class CardBackend:
             self._host.carry_out(self._card.unload(self._program))
         self._program = self._activation = None
 
-    def load_if_unloaded(self) -> None:
-        """Load the program again if it was unloaded, before a run of it.
+    def note_cut_short(self) -> None:
+        """Take note that a run of the program was, half way through its work.
 
-        Raises RuntimeError if the backend is sealed: whoever sealed it is to
-        know that what the program kept is lost.
+        Its own engine crashed, say, or another card's of its group failed.
+        The next call loads the program again before it runs it.
         """
-        if self.handle is not None:
+        self._cut_short = True
+
+    def make_ready(self) -> None:
+        """Load the program again, if it has to be before it is run.
+
+        That is if it was unloaded, or if a run of it was cut short. Raises
+        RuntimeError if the backend is sealed: whoever sealed it is to know
+        that what the program kept is lost.
+        """
+        if self.handle is not None and not self._cut_short:
             return
         if self._sealed:
-            raise RuntimeError(_UNLOADED)
+            raise RuntimeError(_CUT_SHORT if self._cut_short else _UNLOADED)
         self.load_again()
 
     def load_again(self) -> None:
@@ -326,6 +354,7 @@ class CardBackend:
         self._program = self._host.carry_out(
             self._card.load(self.lowered.program.image())
         )
+        self._cut_short = False
         if not self._activates:
             return
         try:
@@ -363,15 +392,23 @@ class CardBackend:
                 # and not in a call like this.
                 self.held, self.held_entry = given, lowered
                 return (torch.zeros(lowered.output_shape),)
-            self.load_if_unloaded()
-            output = self._host.carry_out(
-                self._card.run(
-                    self.loaded()[0],
-                    given,
-                    lowered.output_length,
-                    entry=lowered.entry,
+            self.make_ready()
+            try:
+                output = self._host.carry_out(
+                    self._card.run(
+                        self.loaded()[0],
+                        given,
+                        lowered.output_length,
+                        entry=lowered.entry,
+                    )
                 )
-            )
+            except (WorkloadCrashed, CardMemoryError):
+                self.note_cut_short()
+                raise
+            except CardTooHot as hot:
+                if not hot.was_refused:
+                    self.note_cut_short()
+                raise
             return (lowered.output_tensor(output),)
 
         return compiled
@@ -405,6 +442,13 @@ class CardGroup:
     idle it gives the others' back, unloads every part, and raises NoEngine,
     which names the card. When there may be one, `compile` the parts again,
     or call the group if they were compiled.
+
+    ⚠️ If one card's run fails, its engine having crashed, say, or the card
+    being too hot, the call raises CollectiveError, which says which card and
+    why. The others were adding up with it, and have counted parts that never
+    came: so the next call loads every card's program again before it runs
+    them, and what they kept starts again. If the `backends` are sealed it
+    raises RuntimeError instead, until each has been told to `load_again`.
     """
 
     def __init__(
@@ -454,15 +498,20 @@ class CardGroup:
             )
         held = self._held(*inputs)
         entries = self._held_entries()
-        outputs = self._host.carry_out(
-            run_together(
-                self._cards,
-                [handle for handle, _ in self._loaded()],
-                held,
-                [lowered.output_length for lowered in entries],
-                entries=[lowered.entry for lowered in entries],
+        try:
+            outputs = self._host.carry_out(
+                run_together(
+                    self._cards,
+                    [handle for handle, _ in self._loaded()],
+                    held,
+                    [lowered.output_length for lowered in entries],
+                    entries=[lowered.entry for lowered in entries],
+                )
             )
-        )
+        except CollectiveError:
+            for backend in self.backends:
+                backend.note_cut_short()
+            raise
         return [
             lowered.output_tensor(output)
             for lowered, output in zip(entries, outputs, strict=True)
@@ -489,7 +538,7 @@ class CardGroup:
                 try:
                     with torch.no_grad(), backend.held_back():
                         compiled(*inputs)
-                    backend.load_if_unloaded()
+                    backend.make_ready()
                 except (
                     NoEngine,
                     torch._dynamo.exc.BackendCompilerFailed,
@@ -499,6 +548,10 @@ class CardGroup:
                         raise
                     self.unload()
                     raise no_engine_of(rank, refusal) from refusal
+                except CardWasReset as lost:
+                    # A user of its channel has to open another there.
+                    lost.add_note(f"It is card {rank} of the group, by rank.")
+                    raise
                 held.append(backend.held)
         capacities = [lowered.capacity for lowered in self._held_entries()]
         if len(set(capacities)) > 1:

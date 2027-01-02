@@ -133,6 +133,26 @@ The cards need the channels and the engines to give: `serve_in_a_process(directo
 
 `tests/python/test_torch_beside_another.py` has a whole model answer while a split one's run waits on the same card, and `test_torch_on_cards.py` has two of the tiny Llama, one split and one whole, answer the prompt a token each in turn.
 
+## When a card fails
+
+A card contains a [crash](models/card-crashes.md), and [does no runs while it is too hot](models/card-telemetry.md). Neither is a reset, so the card's other users go on, and your model can too. The call that it happens to raises, and the next one is answered as if nothing had been:
+
+```python
+try:
+    outputs = group(tokens)
+except sp.CollectiveError as failed:
+    print(failed)            # ... card 1's run ended CRASHED at step 7; card 2's run ended ABORTED at step 9 ...
+    outputs = group(tokens)  # every card's program is loaded again first
+```
+
+- **The error says which card, and why.** For a split model it is `sp.CollectiveError`, whose `outcomes` has each card's own ending by rank, such as `sp.WorkloadCrashed` or `sp.CardTooHot`. For a whole model on one card, the call raises that error itself.
+- **Every card's program is loaded again, not the failed card's alone.** 🎓 The cards add up by counting each other's parts, and the ones that did not fail have counted parts that never came. Run again as they are, they can answer with a wrong sum and no error ([what was seen](models/card-telemetry.md#a-model-split-over-several-cards)). 💡 It happens at the next call and not as the error is raised, so the programs keep their engines in between.
+- ⚠️ **What the program kept is lost**, [a key-value cache](#a-key-value-cache) for one, as with any load. A sealed backend does not lose it behind your back: the next call raises a RuntimeError, until you call `load_again()` on it, or on each of `group.backends`.
+- **An engine that is past mending is done without**, if the card has another. If it has none, the next call raises `sp.NoEngine`, which names the card. Or, where the cards report their errors, the card has [died of it](models/card-crashes.md), and the call raises `sp.ChannelLost`: once the card is reset, open another channel there and make the group again.
+- **A hot card is not waited for.** Call again once it has cooled. Until then each call fails with the same error.
+
+`tests/python/test_torch_outlives_a_fault.py` crashes an engine in the middle of an all-reduce, and has a card too hot, and holds the next answer to the bytes of the one before.
+
 ## How near PyTorch
 
 The tokens are PyTorch's, every one: the tests compare them with what transformers' own greedy search gives on the CPU. The logits are not PyTorch's to the bit:

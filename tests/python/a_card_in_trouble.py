@@ -25,6 +25,8 @@ from socpuppet.boards.scripted_host import say
 UNLUCKY = 1
 #: What its engines' sensor says, and every other card's.
 WARM, COOL = 71.5, 40.0
+#: Past the limit at which a card does no more runs.
+TOO_HOT = 100.0
 #: What is said of a card whose run was answered: half of one, and one.
 RAN_WELL = "1.5, dumps of runs []"
 

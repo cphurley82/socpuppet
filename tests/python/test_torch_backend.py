@@ -19,6 +19,8 @@ from torch._dynamo.exc import BackendCompilerFailed  # noqa: E402
 import numpy_card  # noqa: E402
 from socpuppet.errors import (  # noqa: E402
     AcceleratorError,
+    CardMemoryError,
+    CardTooHot,
     ChannelLost,
     NoEngine,
     StaleHandle,
@@ -299,6 +301,59 @@ class TestACardBackendThatActivatesItsProgram:
             model(torch.ones(4))
 
 
+class TestACardBackendWhoseRunFails:
+    """Its model keeps a total, which a load of the program starts afresh."""
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(
+                CardTooHot(
+                    "", status=accelerator_response.STATUS_TOO_HOT, detail=1
+                ),
+                id="stopped as the card got too hot",
+            ),
+            pytest.param(
+                CardMemoryError(
+                    "",
+                    status=accelerator_response.STATUS_MEMORY_ERROR,
+                    detail=0,
+                ),
+                id="hit by an error of the card's memory",
+            ),
+        ],
+    )
+    def test_half_way_loads_the_program_again_once_before_the_next(
+        self, failure
+    ):
+        card = CardThatFails()
+        added = compiled_by(CardBackend(numpy_card.Host(), card), AddedUp())
+        added(torch.ones(3))
+        card.fails_next_with(failure)
+        with pytest.raises(type(failure)):
+            added(torch.ones(3))
+
+        answers = [added(torch.ones(3)).tolist() for _ in range(2)]
+
+        assert answers == [[1, 1, 1], [2, 2, 2]]
+
+    def test_before_it_began_keeps_what_the_program_had(self):
+        card = CardThatFails()
+        added = compiled_by(CardBackend(numpy_card.Host(), card), AddedUp())
+        added(torch.ones(3))
+        card.fails_next_with(
+            CardTooHot(
+                "",
+                status=accelerator_response.STATUS_TOO_HOT,
+                detail=accelerator_response.DETAIL_NOT_STARTED,
+            )
+        )
+        with pytest.raises(CardTooHot):
+            added(torch.ones(3))
+
+        assert added(torch.ones(3)).tolist() == [2, 2, 2]
+
+
 class TestACardGroupThatActivatesItsPrograms:
     def test_whose_program_one_card_will_not_load_has_no_engine(self):
         cards = [CardWithEngines(1), CardWithEngines(1)]
@@ -461,6 +516,21 @@ class WithRoomForOneEntry(numpy_card.Card):
                 detail=0,
             )
         return super().load(image)
+
+
+class CardThatFails(numpy_card.Card):
+    """🎭 A card in numpy, one of whose runs fails when it is told to."""
+
+    _failure = None
+
+    def fails_next_with(self, failure):
+        self._failure = failure
+
+    def run(self, handle, given, output_length, *, entry=0):
+        failure, self._failure = self._failure, None
+        if failure is not None:
+            raise failure
+        return super().run(handle, given, output_length, entry=entry)
 
 
 class CardWithEngines(numpy_card.Card):

@@ -16,6 +16,7 @@ from socpuppet.boards.accelerator import (
     scripted_firmware,
 )
 from socpuppet.boards.cpu_kit import load_firmware
+from socpuppet.tensor_operations import OPERATIONS
 
 #: The cards' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
@@ -24,12 +25,22 @@ CARDS = 4
 IDS = [0x0A, 0x2B, 0x3C, 0x4D]
 
 
-def a_blade_for_pytorch(image, *, channels=0, engines=1):
+def a_blade_for_pytorch(
+    image,
+    *,
+    channels=0,
+    engines=1,
+    errors=False,
+    telemetry=False,
+    operations=OPERATIONS,
+):
     """A host for PyTorch's backend on a board of four cards, with the
     fabric up: the host, its cards and the fabric manager.
 
     `image` is the cards' Zephyr firmware, or None for 🎭 the stand-in. Each
-    card has so many data `channels` and tensor `engines`.
+    card has so many data `channels` and tensor `engines`, which can do
+    `operations`; with `errors` it reports them, and with `telemetry` too it
+    has sensors. `host.placed` has the cards as they are placed on the board.
     """
     host = InTheSimulation()
     board = accelerator(
@@ -43,12 +54,16 @@ def a_blade_for_pytorch(image, *, channels=0, engines=1):
         ),
         channels=channels,
         engines=engines,
+        errors=errors,
+        telemetry=telemetry,
+        operations=operations,
     )
     board.platform.build()
     if image:
         for card in board.cards:
             load_firmware(board.platform, image, via=card.cpu.socket)
     host.platform = board.platform
+    host.placed = board.cards
     cards = host.carry_out(bring_up_the_cards())
     fabric = sp.FabricManager(host.carry_out(bring_up_the_switch()), cards)
     host.carry_out(fabric.bring_up(IDS))
@@ -66,6 +81,8 @@ class InTheSimulation:
 
     def __init__(self):
         self.platform = None
+        #: 🧵 The cards, for Python to do to them what their host cannot.
+        self.placed = ()
         self._asked = []
         self._answered = []
 
