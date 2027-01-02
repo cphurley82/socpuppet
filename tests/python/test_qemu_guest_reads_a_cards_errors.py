@@ -48,6 +48,7 @@ from socpuppet.regs import (
     accelerator_frontend,
     tensor_engine,
 )
+from socpuppet.tensor_operations import OPERATIONS
 from test_qemu_guest import IMAGE, KERNEL_ARGUMENTS, REPO, booted, pytestmark
 from test_qemu_guest_boots_cards import built_with_no_flash, the_files
 
@@ -328,11 +329,13 @@ def a_card_that_fails(
     channels=CHANNELS,
     scale_up=False,
     script=None,
+    operations=OPERATIONS,
 ):
     """A guest's board, built, with a card that fails as its host asks.
 
     It runs `cards_run`, and has data `channels`. With `scale_up`, it is on a
-    switch. `script` is the stand-in's, unless it is to be the ordinary one.
+    switch. `script` is the stand-in's, unless it is to be the ordinary one, and
+    `operations` are what its engines can do.
     ⚠️ Zephyr's starts from its ROM, as a card that is reset needs.
     """
     board = guest_accelerator(
@@ -342,6 +345,7 @@ def a_card_that_fails(
             else None
         ),
         boot={ZEPHYR: from_rom, ZEPHYR_FROM_HOST: from_host}.get(cards_run),
+        operations=operations,
         channels=channels,
         errors=errors,
         engines=ENGINES,

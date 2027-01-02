@@ -120,6 +120,7 @@ static void sp_channel_note(struct sp_channel *channel, struct sp_sent *sent,
 			    const __le32 *response)
 {
 	struct sp_handle *handle;
+	u32 number;
 
 	if (!sent ||
 	    le32_to_cpu(response[ACCELERATOR_RESPONSE_STATUS / sizeof(__le32)]) !=
@@ -127,10 +128,16 @@ static void sp_channel_note(struct sp_channel *channel, struct sp_sent *sent,
 		return;
 	guard(spinlock)(&channel->handles_lock);
 	if (sent->gets) {
+		number = le32_to_cpu(response[ACCELERATOR_RESPONSE_HANDLE /
+					      sizeof(__le32)]);
+		/* A workload that is restarted has the handle that it had, which
+		 * is given back once.
+		 */
+		if (sp_channel_handle(channel, number))
+			return;
 		handle = sent->gets;
 		sent->gets = NULL;
-		handle->number = le32_to_cpu(response[ACCELERATOR_RESPONSE_HANDLE /
-						      sizeof(__le32)]);
+		handle->number = number;
 		list_add(&handle->given, &channel->handles);
 	} else if (sent->gives_back) {
 		handle = sp_channel_handle(channel, sent->handle);
