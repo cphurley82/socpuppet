@@ -25,6 +25,12 @@ from crashing_cards import (
     PATIENCE,
     a_float,
 )
+from linked_cards import (
+    adding_up_together,
+    floats,
+    on_linked_cards,
+    run_with_the_last_one_late,
+)
 from old_card import firmware_that_speaks
 from scripts import going_on, play, with_a_say
 from socpuppet.accelerator_host import (
@@ -37,6 +43,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_card,
     card_registers,
 )
+from socpuppet.collectives import load_together, run_together
 from socpuppet.regs import (
     accelerator_identity,
     accelerator_rings,
@@ -492,11 +499,45 @@ class TestWhenTheCardIsTooHot:
             yield from rig.page.wait_for_looks()
             yield from failure_of(user.run(running, a_float(1), FLOAT))
             rig.sensors.engines.celsius = 95.0
-            while (yield from rig.card.telemetry()).engines.past_critical:
-                yield sp.wait(LONG_ENOUGH)
+            yield from until_it_is_too_hot(rig.card, False)
             return (yield from user.run(running, a_float(1), FLOAT))
 
         assert on_a_card(steps) == a_float(2)
+
+
+class TestWhenOneCardOfASplitModelIsTooHot:
+    def test_the_group_is_right_again_once_all_its_programs_are_loaded_again(
+        self,
+    ):
+        """💡 The others have begun, and sent each other their parts, before
+        their host hears that the hot card does nothing. Each has counted a part
+        that it never took. Were the programs run again as they are once the
+        card has cooled, one would take that for the part of a card that is
+        late."""
+
+        def steps(cards, ids, placed):
+            images = [adding_up_together(rank, ids) for rank in range(len(ids))]
+            handles = yield from load_together(cards, images)
+            placed[1].sensors.engines.celsius = 100.0
+            yield from until_it_is_too_hot(cards[1], True)
+            with pytest.raises(sp.CollectiveError) as failure:
+                yield from run_together(
+                    cards, handles, floats(1, 10, 100, 1000), [FLOAT] * 4
+                )
+            placed[1].sensors.engines.celsius = 20.0
+            yield from until_it_is_too_hot(cards[1], False)
+            for card, handle in zip(cards, handles, strict=True):
+                yield from card.unload(handle)
+            handles = yield from load_together(cards, images)
+            sums = yield from run_with_the_last_one_late(
+                cards, handles, floats(2, 20, 200, 2000)
+            )
+            return str(failure.value), sums
+
+        told, sums = on_linked_cards(steps, cards=4, telemetry=True)
+
+        assert "card 1's run was refused, its card being too hot" in told
+        assert sums == floats(2222, 2222, 2222, 2222)
 
 
 class TestACardWithNoTelemetry:
@@ -607,6 +648,13 @@ class TestTheErrorsOfASensor:
             "error 3: SENSOR CORRECTED, card at 80.0 W, its warning limit is "
             "75.0 W",
         ]
+
+
+def until_it_is_too_hot(card, is_so):
+    """Wait until the engines of `card` are past their critical limit, or back
+    from it."""
+    while (yield from card.telemetry()).engines.past_critical != is_so:
+        yield sp.wait(LONG_ENOUGH)
 
 
 def failure_of(steps):

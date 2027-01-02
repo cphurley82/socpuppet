@@ -172,7 +172,7 @@ How to read it: the life of one temperature. Going right, each arrow is one erro
 - **Runs under way are stopped**, as an `ABORT` stops them, and end with `TOO_HOT`. `DETAIL` is the step they had got to. An engine that does not stop [has crashed](card-crashes.md), and its run ends with `CRASHED` instead: to cool would not mend it.
 - **An `EXECUTE` that comes meanwhile is refused** with `TOO_HOT`, before anything of it is done: its `DETAIL` is `NOT_STARTED`. One that could not run on a cool card either, because its handle is wrong, say, is refused for that: waiting would not help it.
 - **It is one `CONTAINED` error with one record**, before any of those answers. As with [a link that goes down](card-engines.md#when-something-goes-wrong), if it stopped several runs the record names that of the lowest-numbered engine's, and if it stopped none, the record names no run. The refusals after it are not errors of their own.
-- **It takes runs again once every temperature is back** below its critical limit by the hysteresis. The user sends the run again, and nothing has to be loaded again.
+- **It takes runs again once every temperature is back** below its critical limit by the hysteresis. The user sends the run again, and nothing has to be loaded again, unless [the program works with other cards'](#a-model-split-over-several-cards).
 
 🎓 A real card has more steps than this. It first runs slower, which is called throttling, then a lot slower, and in the end it switches itself off, and only taking its power away and giving it back brings it round. Here time does not pass for arithmetic, so slower would look like nothing at all, and stopping is the first step that software can see.
 
@@ -181,7 +181,11 @@ How to read it: the life of one temperature. Going right, each arrow is one erro
 - **Dying with `FATAL`.** The driver would do what it does for every dead card: reset it at once and boot it again. A reset does not cool anything. The card would come up as hot as before, die twice more, and be left down with every user's programs gone, when all it needed was a minute's rest.
 - **Holding runs back instead of refusing them.** The user would see a run that takes very long, and could not tell why.
 
-⚠️ **A model split over several cards stops everywhere.** The other cards' runs wait for this one's, which will not come. Their host stops them, as it does when any card of a group fails.
+#### A model split over several cards
+
+⚠️ **It stops everywhere.** The other cards' runs wait for this one's, which will not come. Their host stops them, as it does when any card of a group fails.
+
+**Load every card's program again before the group runs again**, the hot card's and the others', as [after an abort](accelerator-card.md#when-a-run-is-stopped). The others had begun, and had sent each other their parts of the work, before their host heard that the hot card does nothing. Each has counted a part that it never took. If the programs are run again as they are, one takes that for the part of a card that is late: four cards that were to add up 2222 did so, and one answered 1222, with no error to say so.
 
 ### A sensor that does not answer
 
@@ -265,7 +269,7 @@ in_force = yield from card.set_warning("engines", 80.0)   # what the card made o
 try:
     output = yield from card.run(handle, x, 4)
 except sp.CardTooHot:                                 # an sp.AcceleratorError
-    ...                                               # nothing is lost: wait, and run it again
+    ...                                               # wait, and run it again
 ```
 
 - ✅ **`card.telemetry()`** is for whoever has the card, and no channel has it. It reads registers and sends the card nothing, so a card that is too busy to answer says how hot it is all the same. `now.board`, `now.engines` and `now.memory` are each an `sp.CardTemperature` and `now.power` is an `sp.CardPower`, with every number in degrees or watts; `now.looks` is how many looks the card has had. Whether a reading is past a limit is the card's word, which the hysteresis is part of.
