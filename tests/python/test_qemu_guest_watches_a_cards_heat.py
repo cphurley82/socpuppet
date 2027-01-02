@@ -17,21 +17,21 @@ from functools import partial
 import pytest
 
 import socpuppet as sp
-from cast import ROM_FOR_A_32_BIT_CPU
+from old_card import firmware_that_speaks
 from scripts import with_a_say
 from socpuppet.boards.accelerator_card import (
     FRONTEND_BASE,
     scripted_firmware,
     scripted_images,
 )
-from socpuppet.boards.boot import from_host, from_rom
-from socpuppet.boards.cpu_kit import load_firmware
+from socpuppet.boards.boot import from_host
 from socpuppet.boards.guest_accelerator import guest_accelerator
 from socpuppet.regs import (
     accelerator_frontend,
+    accelerator_identity,
     accelerator_telemetry,
 )
-from test_qemu_guest import IMAGE, REPO, pytestmark
+from test_qemu_guest import REPO, pytestmark
 from test_qemu_guest_boots_cards import FIRMWARE_FILE, LOADER_FILE
 from test_qemu_guest_reads_a_cards_errors import (
     ASKS,
@@ -83,12 +83,9 @@ def a_card_that_gets_hot(
 ):
     """A guest's board whose card heats up as its host asks.
 
-    Its CPU plays `script`, which is the stand-in's unless told, or with False
-    runs what it is loaded with."""
+    Its CPU plays `script`, which is the stand-in's unless told."""
     board = guest_accelerator(
-        firmware=(
-            None if script is False else [script or scripted_firmware().script]
-        ),
+        firmware=[script or scripted_firmware().script],
         boot=boot,
         channels=2,
         errors=errors,
@@ -468,19 +465,14 @@ class TestACardInTheGuestThatHwmonHasNothingOf:
 
         assert scenes["no sensors"] == NO_SENSORS
 
-    def test_is_one_whose_firmware_is_from_before_there_were_any(
-        self, firmware
-    ):
-        # 🚧 The Zephyr firmware is, so far.
-        board = a_card_that_gets_hot(script=False, boot=from_rom)
-        load_firmware(
-            board.platform,
-            firmware(IMAGE),
-            via=board.card.cpu.socket,
-            rom=firmware(ROM_FOR_A_32_BIT_CPU),
+    def test_is_one_whose_firmware_is_from_before_there_were_any(self):
+        from_before = firmware_that_speaks(
+            accelerator_identity.INTERFACE_VERSION_EIGHTH
         )
 
-        scenes = what_the_guest_says(board, "no_sensors")
+        scenes = what_the_guest_says(
+            a_card_that_gets_hot(script=from_before.script), "no_sensors"
+        )
 
         # The card has the page, and so it has the counts.
         assert scenes["no sensors"] == [
