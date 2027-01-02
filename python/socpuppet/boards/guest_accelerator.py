@@ -49,9 +49,14 @@ by hand:
 It builds the board, serves each card (and the switch) at a socket in the
 directory, says where, as a JSON list, and runs until its standard
 input ends (Ctrl-D, or the program that started it going), or it is sent
-SIGTERM or SIGINT (Ctrl-C) (`socpuppet.serving`). Until then a line `reset 2`
-on its standard input resets card 2, as a hand on the card would: whoever
-has the card open is not told. With `--cores 5`, the switch and each of four
+SIGTERM or SIGINT (Ctrl-C) (`socpuppet.serving`). Until then it does what a
+line on its standard input says, and whoever has the card open is not told:
+
+    reset 2           resets card 2, as a hand on the card would
+    break 2 0         breaks card 2's engine 0 for good: its next run crashes
+    celsius 2 100     has card 2's engines so hot, if it has --telemetry
+
+With `--cores 5`, the switch and each of four
 cards has a process of its own. With `--rows 4 --columns 4` in place of
 `--cards` and `--scale-up`, the cards are a grid's, and `--cores 16` gives
 each a process of its own.
@@ -100,7 +105,12 @@ from socpuppet.components import (
     TensorOperation,
     VfioUserHost,
 )
-from socpuppet.placed import Placed, PlacedVfioUserHost
+from socpuppet.i2c import TemperatureSensor
+from socpuppet.placed import (
+    Placed,
+    PlacedTensorEngine,
+    PlacedVfioUserHost,
+)
 from socpuppet.placement import Board, Soc, Tell, run_on_cores
 from socpuppet.platform import Platform
 from socpuppet.regs import accelerator_rings, scale_up_switch
@@ -291,6 +301,8 @@ def guest_cards(
     memory_size: int = MEMORY_SIZE,
     channels: int = 0,
     engines: int = 1,
+    errors: bool = False,
+    telemetry: bool = False,
 ) -> None:
     """🧵 Describe the same cards as SoCs, to place onto cores.
 
@@ -312,8 +324,8 @@ def guest_cards(
     `card_rom` boots it from its flash. With `boots_from_host` the cards
     have no flash, and whoever opens one boots it: `card_image` then says
     only that they have CPUs to run it, and where their ROM's program is,
-    beside it, unless `card_rom` is another to use in its place. `channels`
-    and `engines` are as `guest_accelerator` has them.
+    beside it, unless `card_rom` is another to use in its place. `channels`,
+    `engines`, `errors` and `telemetry` are as `guest_accelerator` has them.
     """
     neighbours = 0
     links: list[tuple[tuple[int, int], tuple[int, int]]] = []
@@ -344,6 +356,8 @@ def guest_cards(
                 neighbours=neighbours,
                 channels=channels,
                 engines=engines,
+                errors=errors,
+                telemetry=telemetry,
             ),
         )
         if scale_up:
@@ -378,6 +392,8 @@ def _a_card(
     neighbours: int = 0,
     channels: int = 0,
     engines: int = 1,
+    errors: bool = False,
+    telemetry: bool = False,
 ) -> Soc:
     """Card `number` and its host as a SoC, served at `socket` once loaded.
 
@@ -394,6 +410,8 @@ def _a_card(
         memory_size=memory_size,
         neighbours=neighbours,
         channels=channels,
+        errors=errors,
+        telemetry=telemetry,
         engines=engines,
     )
 
@@ -402,16 +420,34 @@ def _a_card(
         host.listen(socket)
 
     def hear(line: str) -> None:
-        """Reset the card, which is all it is ever told (`_hear`).
+        """Do to the card what `line` says, if it can be done.
 
         💡 The write to the card's RESET register is a debugger's, which
         lands at once, and the card's CPU and its link hear of it at the next
         real access to the card's registers, from whoever has the card open.
         """
-        assert line == "reset"
-        platform.poke32(
-            accelerator_rings.RESET, accelerator_rings.RESET_CARD, via=host.bar0
-        )
+        engines = [str(each) for each in range(len(card.engines))]
+        match line.split():
+            case ["reset", _]:
+                platform.poke32(
+                    accelerator_rings.RESET,
+                    accelerator_rings.RESET_CARD,
+                    via=host.bar0,
+                )
+            case ["break", _, engine] if engine in engines:
+                broken = card.engines[int(engine)]
+                assert isinstance(broken, PlacedTensorEngine)
+                broken.broken = True
+            case ["celsius", _, celsius] if card.sensors and _can_be_measured(
+                celsius
+            ):
+                card.sensors.engines.celsius = float(celsius)
+            case _:
+                _say_what_can_be_told(
+                    line,
+                    f"Card {number} has the engines 0 to {len(engines) - 1}, "
+                    f"and {'sensors' if card.sensors else 'no sensors'}.",
+                )
 
     return Soc(
         ports=scale_up_ports(card)
@@ -575,19 +611,37 @@ def qemu_arguments(sockets: Sequence[Path], *, memory_mib: int) -> list[str]:
 
 
 def _hear(tell: Tell, cards: int, line: str) -> None:
-    """Do what a line of the process's standard input says: `reset 2`.
+    """Hand a line of the process's standard input, `reset 2`, to its card.
 
-    `tell` tells one of the board's SoCs, whichever process it is in.
+    `tell` tells one of the board's SoCs, whichever process it is in, and
+    the card does what the line says, or says that it cannot.
     """
-    asked, _, number = line.partition(" ")
-    if asked == "reset" and number in map(str, range(cards)):
-        tell(card_name(int(number)), asked)
-        return
+    match line.split():
+        case [_, card, *_] if card in map(str, range(cards)):
+            tell(card_name(int(card)), line)
+        case _:
+            _say_what_can_be_told(line, f"It has the cards 0 to {cards - 1}.")
+
+
+def _say_what_can_be_told(line: str, what_there_is: str) -> None:
+    """Say that nothing is done about `line`, and what would have been."""
     print(
         f"The simulation was told {line!r}, and does nothing about it. It "
-        f"knows `reset N`, for a card from 0 to {cards - 1}.",
+        "knows `reset CARD`, `break CARD ENGINE` and, for cards with sensors "
+        "(--telemetry), `celsius CARD DEGREES`, from "
+        f"{TemperatureSensor.LOWEST:.0f} to {TemperatureSensor.HIGHEST:.0f}. "
+        f"{what_there_is}",
         file=sys.stderr,
     )
+
+
+def _can_be_measured(celsius: str) -> bool:
+    """Whether a card's temperature sensor can be as hot as `celsius` says."""
+    try:
+        degrees = float(celsius)
+    except ValueError:
+        return False
+    return TemperatureSensor.LOWEST <= degrees <= TemperatureSensor.HIGHEST
 
 
 def serve_in_a_process(
@@ -603,6 +657,8 @@ def serve_in_a_process(
     memory_size: int = MEMORY_SIZE,
     channels: int = 0,
     engines: int = 1,
+    errors: bool = False,
+    telemetry: bool = False,
     cores: int = 1,
 ) -> ServingProcess:
     """Start the cards' simulation in a process of its own, serving them.
@@ -621,9 +677,14 @@ def serve_in_a_process(
     each program that is activated (docs/models/card-engines.md). ⚠️ They are
     for the users of one client: a card's socket takes one at a time.
 
+    With `errors` each card reports its errors, and with `telemetry` besides it
+    has sensors (`guest_accelerator`).
+
     It returns once they are served. Told `reset 2` (`ServingProcess.tell`),
-    it resets card 2 behind the back of whoever has it open. ⚠️ A socket's
-    path is at most 107 bytes, so keep `directory` short.
+    it resets card 2 behind the back of whoever has it open. Told `break 2 0`,
+    it breaks that card's engine 0 for good, which the next run on it finds
+    out, and told `celsius 2 100`, it has the card's engines so hot. ⚠️ A
+    socket's path is at most 107 bytes, so keep `directory` short.
 
     Or with `rows` and `columns` in place of `cards` and `scale_up`, it
     serves a grid's cards, so many by so many, row by row, joined with no
@@ -658,6 +719,8 @@ def serve_in_a_process(
             *("--card-memory", str(memory_size)),
             *("--channels", str(channels)),
             *("--engines", str(engines)),
+            *(("--errors",) if errors else ()),
+            *(("--telemetry",) if telemetry else ()),
             *("--cores", str(cores)),
         ],
     )
@@ -720,6 +783,16 @@ def main(arguments: Sequence[str]) -> int:
         help="how many tensor engines each card has, 1 to 16",
     )
     parser.add_argument(
+        "--errors",
+        action="store_true",
+        help="have each card report its errors to whoever opens it",
+    )
+    parser.add_argument(
+        "--telemetry",
+        action="store_true",
+        help="give each card sensors, for how hot it is; needs --errors",
+    )
+    parser.add_argument(
         "--tell",
         type=int,
         help="the descriptor to say where the sockets are on; standard "
@@ -764,6 +837,8 @@ def main(arguments: Sequence[str]) -> int:
         memory_size=given.card_memory,
         channels=given.channels,
         engines=given.engines,
+        errors=given.errors,
+        telemetry=given.telemetry,
     )
     return 0
 

@@ -123,6 +123,14 @@ uv run python -m socpuppet.boards.guest_accelerator /tmp/spam --cards 4 --scale-
 
 It builds the board, with 🎭 the stand-in for the cards' firmware or, given `--card-image`, their Zephyr application (booting from their ROMs, with it in their flash, given `--card-rom` too, as a card that is reset needs), serves each card and the switch at a socket (`card0.sock` to `card3.sock`, then `switch.sock`), prints where as a JSON list, and runs until its standard input ends (Ctrl-D), or Ctrl-C. With `--cores 5` it runs the switch and each of the four cards in a process of its own ([placement.md](../placement.md#a-qemu-guests-cards-on-cores)). A program starts it with `serve_in_a_process`, which hands back the sockets, and stops it at the end of a `with`; and because the program's pipe is its standard input, it stops as well when the program goes without a word (`socpuppet.serving`).
 
+🎭 **It can be told of trouble meanwhile**, a line at a time on its standard input, or with `served.tell(...)`. Whoever has the card open is not told, and finds out as they would on real hardware:
+
+| The line | What it does |
+|---|---|
+| `reset 2` | Resets card 2 |
+| `break 2 0` | Breaks card 2's engine 0 for good: its next run [crashes](card-crashes.md) |
+| `celsius 2 100` | Has card 2's engines at 100 °C, which is [too hot to run](card-telemetry.md). It needs `--errors --telemetry`, which give the cards sensors |
+
 ```python
 import socpuppet as sp
 from socpuppet.boards.guest_accelerator import serve_in_a_process

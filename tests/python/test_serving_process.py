@@ -14,6 +14,7 @@ platform of its own.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -40,7 +41,7 @@ from socpuppet.boards.accelerator_card import (
 )
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
-from socpuppet.errors import StaleHandle
+from socpuppet.errors import StaleHandle, WorkloadCrashed
 from socpuppet.tensor_operations import COPY
 from socpuppet.vfio_user import VfioUserClient, connect_to_the_blade
 
@@ -167,6 +168,92 @@ class TestWhenTheProcessIsToldToResetACard:
             assert goes_stale_within(PATIENCE, blade, card=0, handle=loaded)
 
 
+class TestWhenTheProcessIsToldToBreakAnEngine:
+    @BUDGETS
+    def test_the_next_run_on_it_crashes_and_no_other_cards_does(self, cores):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory, cards=2, scale_up=True, cores=cores
+            ) as served,
+            connect_to_the_blade(
+                served.sockets, memory_per_card=SHARE
+            ) as blade,
+        ):
+            served.tell("break 1 0")
+
+            assert comes_true_within(PATIENCE, lambda: crashes(blade, card=1))
+            assert not crashes(blade, card=0)
+
+
+class TestWhenTheProcessIsToldHowHotACardIs:
+    @BUDGETS
+    def test_that_cards_sensor_says_so_and_no_other_cards_does(self, cores):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory,
+                cards=2,
+                scale_up=True,
+                errors=True,
+                telemetry=True,
+                cores=cores,
+            ) as served,
+            connect_to_the_blade(
+                served.sockets, memory_per_card=SHARE
+            ) as blade,
+        ):
+            served.tell("celsius 1 71.5")
+
+            assert comes_true_within(
+                PATIENCE, lambda: celsius_of(blade, card=1) == 71.5
+            )
+            assert celsius_of(blade, card=0) != 71.5
+
+
+class TestWhenTheProcessIsToldWhatItCannotDo:
+    @pytest.mark.parametrize(
+        ("line", "sensors"),
+        [
+            pytest.param("break 2 0", True, id="no such card"),
+            pytest.param("break 1 1", True, id="no such engine"),
+            pytest.param("break 1", True, id="no engine named"),
+            pytest.param("celsius 1 40", False, id="no sensors"),
+            pytest.param("celsius 1 warm", True, id="not a number"),
+            pytest.param("celsius 1 1000", True, id="more than it measures"),
+        ],
+    )
+    @BUDGETS
+    def test_it_says_what_it_can_be_told(self, line, sensors, cores, tmp_path):
+        said = tmp_path / "said"
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            standard_error_to(said),
+            serve_in_a_process(
+                directory,
+                cards=2,
+                scale_up=True,
+                errors=sensors,
+                telemetry=sensors,
+                cores=cores,
+            ) as served,
+        ):
+
+            def has_said(words):
+                return words in said.read_text()
+
+            served.tell(line)
+
+            # On several cores it is the card's own process that says so, and
+            # one that is stopped may not have read its line yet.
+            assert comes_true_within(
+                PATIENCE, lambda: has_said(f"was told {line!r}")
+            )
+            assert comes_true_within(
+                PATIENCE, lambda: has_said("`break CARD ENGINE`")
+            )
+
+
 class TestWhenTheProcessIsToldToStop:
     @BUDGETS
     def test_it_ends_well_and_takes_its_sockets_with_it(self, cores):
@@ -280,12 +367,55 @@ def a_program():
 
 def goes_stale_within(seconds: float, blade, *, card: int, handle) -> bool:
     """Whether `handle` goes stale within `seconds`: its card was reset."""
-    deadline = time.monotonic() + seconds
-    while True:
+
+    def is_stale():
         try:
             blade.host.carry_out(blade.cards[card].check(handle))
         except StaleHandle:
             return True
+        return False
+
+    return comes_true_within(seconds, is_stale)
+
+
+@contextlib.contextmanager
+def standard_error_to(path):
+    """Have what this process and those it starts say there go to a file.
+
+    ⚠️ The file can be read while they run. `capfd` empties its own each time
+    it is read, and what a process says at that moment is lost.
+    """
+    before = os.dup(2)
+    with path.open("ab") as file:
+        os.dup2(file.fileno(), 2)
+    try:
+        yield
+    finally:
+        os.dup2(before, 2)
+        os.close(before)
+
+
+def comes_true_within(seconds: float, is_true) -> bool:
+    """Whether `is_true()` is, at some moment of the next `seconds`."""
+    deadline = time.monotonic() + seconds
+    while not is_true():
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.01)
+    return True
+
+
+def crashes(blade, *, card: int) -> bool:
+    """Whether a run on the card crashes its engine."""
+    carry_out, asked = blade.host.carry_out, blade.cards[card]
+    handle = carry_out(asked.load(a_program().image()))
+    try:
+        carry_out(asked.run(handle, bytes(16), 16))
+    except WorkloadCrashed:
+        return True
+    return False
+
+
+def celsius_of(blade, *, card: int) -> float | None:
+    """How hot the card says that its engines are."""
+    return blade.host.carry_out(blade.cards[card].telemetry()).engines.celsius
