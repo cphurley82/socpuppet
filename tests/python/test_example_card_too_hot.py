@@ -7,6 +7,7 @@ wrong thing. The example is also a test of its own, as every example is
 (tests/python/CMakeLists.txt).
 """
 
+import importlib
 import pathlib
 import re
 import subprocess
@@ -14,6 +15,7 @@ import sys
 
 import pytest
 
+import socpuppet as sp
 from labs import shown_in
 from processes import environment
 
@@ -36,6 +38,10 @@ SCENARIOS = {
 #: own suite allows (test_accelerator_telemetry_contract.py), a few of the
 #: ticks of Zephyr's clock, which are 100 us.
 A_FEW_TICKS = 300
+
+#: Moments after the end of a look, from before the next begins until it is
+#: over. A look takes 1.8 ms, and begins 100 ms after the one before it did.
+AROUND_A_LOOK = [sp.ms(98) + step * sp.us(300) for step in range(10)]
 
 
 @pytest.fixture
@@ -88,6 +94,30 @@ class TestWhenTheStandInRunsTheCard:
         page = (root / "docs/models/card-telemetry.md").read_text()
 
         assert show() == the_example_in(page)
+
+
+class TestWhenTheCardIsWarmedUpInTheMiddleOfALook:
+    def test_what_the_example_then_says_is_how_hot_it_is_now(
+        self, root, monkeypatch
+    ):
+        monkeypatch.syspath_prepend(str(root / "examples"))
+        example = importlib.import_module("card_too_hot")
+        said, heard = [], []
+
+        def warm_it_up(rig):
+            for degrees, later in enumerate(AROUND_A_LOOK, start=50):
+                looks = (yield from rig.card.telemetry()).looks
+                while (yield from rig.card.telemetry()).looks == looks:
+                    yield sp.wait(sp.us(50))
+                yield sp.wait(later)
+                rig.sensors.engines.celsius = degrees
+                said.append(degrees)
+                now = yield from example.after_a_look(rig.card)
+                heard.append(now.engines.celsius)
+
+        example.show(warm_it_up)
+
+        assert heard == said
 
 
 class TestWhenTheCardRunsTheRealPrograms:
