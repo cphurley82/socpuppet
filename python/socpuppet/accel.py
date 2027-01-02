@@ -642,7 +642,11 @@ class AccelCardDriver(_CardFile):
 
     @property
     def crash_dumps(self) -> tuple[bytes, ...]:
-        """Empty: the kernel's driver gives the card no room for any."""
+        """Empty: the kernel's driver reads them, and Linux keeps them.
+
+        The last one is a file that root may read, beneath
+        /sys/class/devcoredump (docs/models/card-linux-driver.md).
+        """
         return ()
 
     def close(self) -> Steps[None]:

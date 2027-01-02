@@ -414,7 +414,7 @@ What the user has to do depends on what their program keeps:
 
   A section of a kind it does not know is passed over. Bytes that are no dump, or not the whole of one, are a `ValueError`.
 - **`card.errors()`** has the records. Printed, one of a crash is the line [above](#what-the-hosts-driver-has-to-do), from `error 7:` on.
-- **`card.crash_dumps`** has the last four dumps, as bytes, the oldest first. They are on the `Card` and on no channel, since [a dump has a user's data in it](#who-may-see-it). By the time a run raises `sp.WorkloadCrashed`, its dump is there, if the card wrote one. There are four so that the first of a few crashes is not lost to those that followed from it, and no more because each may be 64 KiB and a workload can crash all day. They outlive a reset of the card. Behind the card's Linux driver the list is empty, as `records` is.
+- **`card.crash_dumps`** has the last four dumps, as bytes, the oldest first. They are on the `Card` and on no channel, since [a dump has a user's data in it](#who-may-see-it). By the time a run raises `sp.WorkloadCrashed`, its dump is there, if the card wrote one. There are four so that the first of a few crashes is not lost to those that followed from it, and no more because each may be 64 KiB and a workload can crash all day. They outlive a reset of the card. Behind the card's Linux driver the list is empty, as `records` is: the dump is [in a file of the kernel's](card-linux-driver.md#a-workload-that-crashes).
 
 ## How it is tested
 

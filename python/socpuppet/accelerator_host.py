@@ -978,11 +978,12 @@ class Card(CardUser):
         keep. They outlive a reset of the card.
 
         ⚠️ A dump has a user's data in it, so it is for whoever looks after the
-        card, and no channel has it. There are none behind the card's Linux
-        driver, of a card that does not report its errors (`errors=True`), or
-        of one whose firmware is from before there were any. And a crash has
-        none if an earlier one's was still in the room for it
-        (docs/models/card-crashes.md).
+        card, and no channel has it. There are none of a card that does not
+        report its errors (`errors=True`), or of one whose firmware is from
+        before there were any. And a crash has none if an earlier one's was
+        still in the room for it (docs/models/card-crashes.md). Behind the
+        card's Linux driver this is empty: Linux has the dump, in a file
+        beneath /sys/class/devcoredump.
         """
         return self._driver.crash_dumps
 
