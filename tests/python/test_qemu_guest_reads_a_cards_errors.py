@@ -531,8 +531,8 @@ class TestWhenACardOfTheGuestsHasAnErrorItCanGoOnFrom:
 
 @pytest.mark.platform
 class TestWhenTheRecordOfAnErrorHasAWordForTheEngine:
-    # As the runtime takes it (`Event.engine`), and the bits above the number
-    # are for what they may say one day.
+    # As the runtime takes it (`Event.engine`). The bits above the number and
+    # the crash are for what they may say one day.
     def test_the_log_says_it_of_an_engines_error_and_of_a_failed_run_alone(
         self, firmware, the_files
     ):
@@ -541,17 +541,17 @@ class TestWhenTheRecordOfAnErrorHasAWordForTheEngine:
                 THE_STAND_IN,
                 firmware,
                 script=with_words_in_its_records(
-                    {accelerator_event.ENGINE: 0x103},
+                    {accelerator_event.ENGINE: 0x10003},
                     {
                         accelerator_event.SOURCE: (
                             accelerator_event.SOURCE_ENGINE
                         ),
                         accelerator_event.WHERE: 2,
-                        accelerator_event.ENGINE: 0x103,
+                        accelerator_event.ENGINE: 0x10003,
                     },
                     {
                         accelerator_event.REQUEST: 7,
-                        accelerator_event.ENGINE: 0x100,
+                        accelerator_event.ENGINE: 0x10000,
                     },
                 ),
             ),
