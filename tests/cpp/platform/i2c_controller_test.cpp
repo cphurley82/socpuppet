@@ -209,6 +209,34 @@ TEST(AStartGivenToAnI2cControllerThatWasResetDuringACommand,
   EXPECT_EQ(device.started_at - given_at, AByteOnTheBus());
 }
 
+// The reset finds the controller waiting for a device to let the clock go. It
+// waits for that no longer, and the next command's time is not counted from
+// the reset.
+TEST(AStartGivenToAnI2cControllerThatWasResetWhileADeviceHeldTheClockLow,
+     ReachesTheDeviceNineOfTheBusesClocksOn) {
+  TimingDevice device;
+  device.holds_the_clock = true;
+  sc_core::sc_signal<bool>* reset = nullptr;
+  sc_core::sc_time given_at;
+
+  Rig rig{device,
+          [&](BusDriver& bus) {
+            SwitchOn(bus);
+            GiveAStart(bus);
+            bus.WaitFor(2 * AByteOnTheBus());
+            reset->write(true);
+            bus.WaitFor(AByteOnTheBus() / 9);
+            device.holds_the_clock = false;
+            SwitchOn(bus);
+            GiveAStart(bus);
+            given_at = sc_core::sc_time_stamp();
+            bus.WaitFor(2 * AByteOnTheBus());
+          },
+          /*line=*/nullptr, &reset};
+
+  EXPECT_EQ(device.started_at - given_at, AByteOnTheBus());
+}
+
 TEST(ACommandGivenWhileADeviceHoldsTheBusesClockLow,
      IsInProgressUntilTheDeviceLetsGo) {
   TimingDevice device;
