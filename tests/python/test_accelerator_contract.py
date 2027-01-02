@@ -790,20 +790,19 @@ class TestWhatAProgramExports:
 
 @pytest.mark.platform
 class TestWhenTheHostLoadsAProgramThatExportsAMegabyte:
-    def test_the_card_has_it_within_a_tenth_of_a_second_of_its_clock(
-        self, a_card_runs
-    ):
+    def test_the_card_has_it_within_150_ms_of_power_on(self, a_card_runs):
         # 🎓 The card clears what a program exports before anyone may read
         # it. A byte at a time, that is four million instructions of the
         # card's CPU and 0.4 s of its clock, and every one is simulated,
         # for each card of a grid; a word at a time is a tenth of it. The
-        # boot's few milliseconds are in the time too.
+        # boot is in the time too, which a host's loader needs 1.8 ms more for
+        # with each kilobyte of firmware.
         def steps(card):
             return (yield from card.load(exporting(A_MEGABYTE).image()))
 
         _, platform = a_card_runs(steps)
 
-        assert platform.time <= sp.ms(100)
+        assert platform.time <= sp.ms(150)
 
 
 @pytest.mark.platform

@@ -66,8 +66,10 @@ NOBODYS = 0x80_0000
 ITS_DEATH = sp.CardDeath(accelerator_rings.FATAL_MEMORY, THE_FIRMWARES)
 #: Longer than the card takes to start a run, or to look for errors.
 LONG_ENOUGH = sp.ms(1)
-#: How long a test's steps have, unless they are to wait for longer.
-PATIENCE = sp.ms(300)
+#: How long a test's steps have, unless they are to wait for longer. 💡 A card
+#: whose real firmware comes from its host takes 60 ms to start, and more as it grows, and a test may
+#: reset it four times.
+PATIENCE = sp.ms(600)
 #: Time for the card to write one record.
 ONE_RECORDS_TIME = sp.us(200)
 #: Far less than the runtime waits for a card that says nothing, and more than

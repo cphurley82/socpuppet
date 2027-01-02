@@ -441,6 +441,8 @@ A card can be made with no flash, the memory that keeps its contents with the po
 - **The loader**, a small program whose one job is to fetch bigger ones. The ROM takes it from the host.
 - **The firmware**, which the loader then asks the host for.
 
+💡 A bigger firmware takes longer to start, since the loader works out a CRC (explained below) of every byte, with a CPU that does ten instructions in a microsecond: 1.8 ms for each kilobyte. With the firmware's 29 KB, a program that exports a megabyte is loaded 98 ms after power-on. That was measured, and the tests allow 150 ms.
+
 Each crosses as a [boot image](boot-image.md): the program's bytes behind a short header with a CRC, a sum that shows up damage. How far the card has got is its **stage**: `STARTING` until its ROM has spoken, and then `ROM`, `LOADER` and `FIRMWARE`. 🧪 [The card boot lab](../labs/card-boot.md) is a session with such a card, booted well and badly. What passes between the two sides, register by register, is on [the frontend's page](accelerator-frontend.md#a-boot-from-the-host). This section is what a host's program sees of it, which is one more argument:
 
 ```python
