@@ -12,6 +12,7 @@ Every test runs with each kind of card whose firmware looks at its sensors
 firmware is held to this too once it does.
 """
 
+import itertools
 import struct
 from typing import NamedTuple
 
@@ -22,6 +23,7 @@ from card_kinds import KINDS_THAT_LOOK_AT_THEIR_SENSORS, programs_of
 from card_programs import (
     FLOAT,
     adding,
+    exporting,
     waiting_for_a_word,
     waiting_for_nobody,
 )
@@ -30,7 +32,7 @@ from channel_host import ChannelHost, disable_the_card, start_on_activations
 from crashing_cards import OPERATIONS_THAT_FAIL_TOO, crashed, crashing
 from event_host import EventHost, leaving_the_errors_to_the_test
 from scripts import with_a_say
-from socpuppet.accelerator_messages import Event
+from socpuppet.accelerator_messages import Event, Request
 from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
@@ -41,6 +43,7 @@ from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.regs import (
     accelerator_event,
     accelerator_identity,
+    accelerator_request,
     accelerator_response,
     accelerator_rings,
     accelerator_telemetry,
@@ -68,6 +71,9 @@ FAULT = accelerator_telemetry.SENSOR_STATE_FAULT
 #: is between two.
 MISSES_OF_A_FAULT = 3
 LOOK_EVERY = sp.ms(100)
+#: How much longer a request may take while the bus is stuck: a few ticks of
+#: 100 us of the real firmware's, by which its loop sleeps.
+A_LITTLE = sp.us(300)
 #: The card's own warning limit for its engines, the highest the host can
 #: have, and the lowest.
 OWN_WARNING, HIGHEST_WARNING, LOWEST_WARNING = 90_000, 95_000, 1_000
@@ -77,6 +83,10 @@ RUNTIMES_MEMORY = RAM_SIZE // 2
 CHANNELS_AT = RAM_BASE + RUNTIMES_MEMORY
 EVENTS_AT = CHANNELS_AT + 3 * CHANNELS_SHARE
 REGISTERS = card_registers(0)
+#: A handle that no program has.
+NO_SUCH_PROGRAM = 1234
+#: How many requests a channel keeps waiting, to keep the card busy.
+A_FEW = 8
 #: More errors than any test here makes.
 SLOTS = 16
 
@@ -536,7 +546,9 @@ class TestPastACriticalLimit:
         def steps(rig):
             rig.sensors.engines.celsius = 110.0
             yield from rig.events.wait_for_errors(2)
-            response, _ = yield from run_on(rig.one, 1234, 1.0, id_=1)
+            response, _ = yield from run_on(
+                rig.one, NO_SUCH_PROGRAM, 1.0, id_=1
+            )
             return response.status
 
         status, _ = on_a_card(steps)
@@ -671,6 +683,65 @@ class TestASensorThatFallsSilent:
         assert status == OK
 
 
+class TestTheSensorsOfABusyCard:
+    def test_are_looked_at_though_it_always_has_a_request_to_do(
+        self, on_a_card
+    ):
+        def steps(rig):
+            yield from rig.telemetry.wait_until_it_has_looked(1)
+            before = yield from rig.telemetry.get("LOOKS")
+            yield from keep_it_busy(rig, for_=6 * LOOK_EVERY)
+            return (
+                (yield from rig.telemetry.get("LOOKS")) - before,
+                (yield from states_of(rig)),
+                (yield from rig.errors()),
+            )
+
+        (looks, states, errors), _ = on_a_card(steps)
+
+        # As many as there is time for, or one less.
+        assert looks >= 6 - 1
+        assert states == [VALID] * len(ALL)
+        assert errors == 0
+
+    @pytest.mark.parametrize(
+        ("exports", "count"),
+        [(384 * 1024, 40), (4 * 1024 * 1024, 6)],
+        ids=["15 ms", "160 ms"],
+    )
+    def test_are_looked_at_between_two_requests_that_take_it_long(
+        self, on_a_card, programs, exports, count
+    ):
+        def steps(rig):
+            yield from rig.telemetry.wait_until_it_has_looked(1)
+            before = yield from rig.telemetry.get("LOOKS")
+            began = yield sp.now()
+            yield from load_one_after_the_other(
+                rig.one,
+                # 🎓 The card clears what a program exports.
+                exporting(exports).image(),
+                count=count,
+            )
+            took = (yield sp.now()) - began
+            looks = (yield from rig.telemetry.get("LOOKS")) - before
+            yield from rig.telemetry.wait_for_looks()
+            return (
+                took,
+                looks,
+                (yield from states_of(rig)),
+                (yield from rig.errors()),
+            )
+
+        (took, looks, states, errors), _ = on_a_card(steps)
+
+        if programs.script is None:
+            # ⚠️ Or a CPU was not held up. 🎭 A script clears in no time.
+            assert took > 2 * MISSES_OF_A_FAULT * LOOK_EVERY
+            assert looks >= MISSES_OF_A_FAULT
+        assert states == [VALID] * len(ALL)
+        assert errors == 0
+
+
 class TestASensorThatIsSilentFromTheStart:
     def test_has_a_fault_until_the_card_is_reset_though_it_answers_later(
         self, on_a_card
@@ -696,6 +767,22 @@ class TestASensorThatIsSilentFromTheStart:
         on_a_card(steps, set_up=set_up)
 
         assert seen == [FAULT, VALID]
+
+    def test_has_a_fault_for_as_long_if_it_was_the_bus_that_was_stuck(
+        self, on_a_card
+    ):
+        def set_up(sensors):
+            sensors.board.holds_the_clock = True
+
+        def steps(rig):
+            yield from rig.events.wait_for_errors(len(ALL))
+            rig.sensors.board.holds_the_clock = False
+            yield from rig.telemetry.wait_for_looks()
+            return (yield from states_of(rig))
+
+        states, _ = on_a_card(steps, set_up=set_up)
+
+        assert states == [FAULT] * len(ALL)
 
 
 class TestABusThatIsStuck:
@@ -733,6 +820,20 @@ class TestABusThatIsStuck:
         assert status == OK
         assert looks in (2, 3)
 
+    def test_makes_no_load_run_or_abort_take_longer(self, on_a_card):
+        def steps(rig):
+            ids = itertools.count(1)
+            yield from rig.telemetry.wait_until_it_has_looked(1)
+            alone = yield from longest_of_each(rig, ids)
+            yield from stick_the_bus(rig)
+            return alone, (yield from longest_of_each(rig, ids))
+
+        (alone, stuck), _ = on_a_card(steps)
+
+        assert stuck.load <= alone.load + A_LITTLE
+        assert stuck.run <= alone.run + A_LITTLE
+        assert stuck.abort <= alone.abort + A_LITTLE
+
     def test_has_every_reading_again_once_it_is_let_go(self, on_a_card):
         def steps(rig):
             yield from stick_the_bus(rig)
@@ -745,6 +846,32 @@ class TestABusThatIsStuck:
 
         assert states == [VALID] * len(ALL)
         assert errors == len(ALL)
+
+    def test_has_no_reading_from_before_it_was_stuck_once_it_is_let_go(
+        self, on_a_card
+    ):
+        def steps(rig):
+            yield from rig.telemetry.wait_until_it_has_looked(1)
+            # In the middle of a look, which has heard from the board's.
+            rig.sensors.board.celsius = 40.0
+            while (yield from rig.telemetry.sensor(BOARD)).reading != 40_000:
+                yield sp.wait(sp.us(20))
+            rig.sensors.power.holds_the_clock = True
+            yield from rig.events.wait_for_errors(len(ALL))
+            rig.sensors.board.celsius = 50.0
+            # In the middle of another, if the firmware is one that waits a
+            # while for the bus.
+            yield sp.wait(LOOK_EVERY - sp.ms(20))
+            rig.sensors.power.holds_the_clock = False
+            while True:
+                words = yield from rig.telemetry.sensor(BOARD)
+                if words.state != FAULT:
+                    return words.state, words.reading
+                yield sp.wait(sp.us(20))
+
+        said, _ = on_a_card(steps, set_up=warm)
+
+        assert said == (VALID, 50_000)
 
 
 class TestAWarningLimitThatTheHostAsksFor:
@@ -935,6 +1062,24 @@ class TestBeforeTheFirstLookIsOver:
         assert status == accelerator_response.STATUS_ABORTED
         assert looks == 0
 
+    def test_a_run_is_stopped_at_once_though_the_bus_is_stuck(self, on_a_card):
+        def steps(rig):
+            rig.sensors.board.holds_the_clock = True
+            yield from rig.card.reset()
+            yield from rig.enable()
+            waits = yield from rig.one.load(waiting_for_nobody(), id_=1)
+            yield from rig.one.start(waits.handle, bytes(16), id_=2)
+            yield sp.wait(sp.ms(1))
+            asked = yield sp.now()
+            yield from rig.one.abort(2)
+            response = yield from rig.one.next_response()
+            return response.status, (yield sp.now()) - asked
+
+        (status, took), _ = on_a_card(steps)
+
+        assert status == accelerator_response.STATUS_ABORTED
+        assert took <= sp.ms(1)
+
 
 class TestACardThatIsResetInTheMiddleOfALook:
     def test_hears_from_every_sensor_again(self, on_a_card):
@@ -959,6 +1104,78 @@ def stick_the_bus(rig):
     """Have a sensor hold the bus's clock low, once every one has answered."""
     yield from rig.telemetry.wait_until_it_has_looked(1)
     rig.sensors.board.holds_the_clock = True
+
+
+class Times(NamedTuple):
+    """How long each of these took, from when it was asked for."""
+
+    load: int
+    run: int
+    abort: int
+
+
+def longest_of_each(rig, ids):
+    """Load, run, and abort a run, over and over until a look that has begun
+    since is over. Returns the longest of each. `ids` are the requests'."""
+    last = (yield from rig.telemetry.get("LOOKS")) + 2
+    times = []
+    while (yield from rig.telemetry.get("LOOKS")) < last:
+        times.append((yield from times_of_each(rig, ids)))
+    return Times(*(max(each) for each in zip(*times, strict=True)))
+
+
+def times_of_each(rig, ids):
+    """Load a program, run it, and abort a run of another: their `Times`."""
+    asked = yield sp.now()
+    adds = yield from rig.one.load(adding(1), id_=next(ids))
+    load = (yield sp.now()) - asked
+    asked = yield sp.now()
+    yield from run_on(rig.one, adds.handle, 1.0, id_=next(ids))
+    run = (yield sp.now()) - asked
+    waits = yield from rig.one.load(waiting_for_nobody(), id_=next(ids))
+    id_ = next(ids)
+    yield from rig.one.start(waits.handle, bytes(16), id_=id_)
+    # Until it is at it.
+    yield sp.wait(sp.ms(1))
+    asked = yield sp.now()
+    yield from rig.one.abort(id_)
+    yield from rig.one.next_response()
+    abort = (yield sp.now()) - asked
+    for program in (adds, waits):
+        yield from rig.one.unload(program.handle, id_=next(ids))
+    return Times(load, run, abort)
+
+
+def keep_it_busy(rig, *, for_):
+    """Have requests wait on both channels for so long, each of them for a
+    program that is not there."""
+    ids = itertools.count(1)
+    began = yield sp.now()
+    while (yield sp.now()) - began < for_:
+        for channel in (rig.one, rig.other):
+            yield from channel.take_responses()
+            waiting = yield from channel.slots_taken()
+            yield from channel.send(
+                *(
+                    Request(
+                        opcode=accelerator_request.OPCODE_UNLOAD,
+                        id=next(ids),
+                        handle=NO_SUCH_PROGRAM,
+                    )
+                    for _ in range(A_FEW - waiting)
+                )
+            )
+        # A CPU does not do a few in that.
+        yield sp.wait(sp.us(20))
+
+
+def load_one_after_the_other(channel, image, *, count):
+    """Load `image` and unload it again, so many times."""
+    ids = itertools.count(1)
+    for _ in range(count):
+        program = yield from channel.load(image, id_=next(ids))
+        assert program.status == OK
+        yield from channel.unload(program.handle, id_=next(ids))
 
 
 def states_of(rig):
