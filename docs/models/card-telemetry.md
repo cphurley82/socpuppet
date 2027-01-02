@@ -272,6 +272,31 @@ except sp.CardTooHot:                                 # an sp.AcceleratorError
     ...                                               # wait, and run it again
 ```
 
+`examples/card_too_hot.py` has a card warm up and cool again, and gives it the same small job each time:
+
+```bash
+uv run python examples/card_too_hot.py
+```
+
+```text
+The host would like to hear of it at 80.0 °C.
+ 45.0 °C: well.
+          2 x 21 = 42.
+ 82.0 °C: warm.
+          2 x 21 = 42.
+100.0 °C: too hot.
+          2 x 21 is refused.
+ 96.0 °C: too hot.
+          2 x 21 is refused.
+ 95.0 °C: warm.
+          2 x 21 = 42.
+What the card said of it meanwhile:
+  error 1: SENSOR CORRECTED, engines at 82.0 C, its warning limit is 80.0 C
+  error 2: SENSOR CONTAINED, engines at 100.0 C, its critical limit is 100.0 C
+```
+
+How to read it: at 82 °C the card only says so, and the job is done. At 100 °C it does none of it. At 96 °C it still does not, though that is below the limit: 5 °C below is where it is back.
+
 - ✅ **`card.telemetry()`** is for whoever has the card, and no channel has it. It reads registers and sends the card nothing, so a card that is too busy to answer says how hot it is all the same. `now.board`, `now.engines` and `now.memory` are each an `sp.CardTemperature` and `now.power` is an `sp.CardPower`, with every number in degrees or watts; `now.looks` is how many looks the card has had. Whether a reading is past a limit is the card's word, which the hysteresis is part of.
 - **`sp.NoTelemetry`** says why there is nothing to read: the card has no sensors, its firmware is from before there was telemetry, it was reset and nobody has brought it up yet, or it is behind Linux's driver, whose files the runtime does not read yet. 💡 Where there is no reading, the page has a 0. The runtime looks at `STATE` both before and after it reads one, so that neither a reset nor the card's first look in between makes that 0 a temperature.
 - ✅ **`card.errors()`** has the errors, with a fifth source: `counts.sensor.corrected`. A record prints as the driver's line does. The limit in it is the one in force when the record was read, since the record itself has none.
@@ -304,7 +329,7 @@ Each piece builds and is tested without the next.
 |---|---|---|
 | 1 | **The contract, the words and the hardware**: this page agreed; ✅ the registers in `regs/`, the frontend's second page, the bus with 🎭 its two kinds of sensor on the card, for `telemetry=True`, and the [new words in the messages](#the-new-words-in-the-messages) | What each side may read and write in the page, that a reset clears it and a death does not; and that Zephyr's own `lm75` and `ina2xx` drivers read the sensors, which says that they answer as such chips do |
 | 2 | ✅ **The stand-in**, and the suite both firmwares are held to | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do): crossings, the hysteresis, a sensor that is silent, a stuck bus, a limit out of range, runs stopped and refused |
-| 3 | **The runtime** | `card.telemetry()`, `card.set_warning()`, `sp.CardTooHot`, limits that come back after a reset, a model on four cards when one is too hot |
+| 3 | ✅ **The runtime** | `card.telemetry()`, `card.set_warning()`, `sp.CardTooHot`, limits that come back after a reset, a model on four cards when one is too hot |
 | 4 | **The Zephyr firmware** | The same suite again; and that a load, a run and an abort take no longer while the bus is stuck |
 | 5 | ✅ **The kernel's driver** | In the QEMU guest: each file, a limit written and read back, `ENODATA` while the card is down, limits set again after a death, the log's lines, an alarm that wakes a program |
 | 6 | 🧪 **The lab** | A card warmed up a degree at a time under a user's runs, on stand-ins and then with 🐧 Linux's `hwmon` files beside it |

@@ -780,7 +780,7 @@ A card described with `errors=True, telemetry=True` has 🎭 **sensors**, stand-
 
 🚧 Only 🎭 the stand-in for the firmware does this so far: `firmware=scripted_firmware().script`. The Zephyr firmware does not look at the sensors yet.
 
-🧵 `card.telemetry()` gives a host what the sensors say, in degrees and watts, and `card.set_warning("engines", 80.0)` moves a warning limit, and a run that the card is too hot for raises `sp.CardTooHot`, [where the runtime works the card's registers itself](card-telemetry.md#-from-python).
+🧵 From Python, `card.telemetry()` is what the sensors say, in degrees and watts, and `card.set_warning("engines", 80.0)` moves a warning limit. A run that the card is too hot for raises `sp.CardTooHot`. `examples/card_too_hot.py` shows all three. The first two work [where the runtime works the card's registers itself](card-telemetry.md#-from-python), and 🚧 not through Linux's driver yet, which has both [in files](card-linux-driver.md#how-hot-the-card-is).
 
 ## Test it
 
