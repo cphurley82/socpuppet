@@ -94,6 +94,7 @@ def main() -> None:
         says=1,
     )
     spam_doubles_21(raises=CardTooHot)
+    python("do(spam.telemetry()).engines.past_critical")
     in_hwmons_folder("grep . temp2_crit temp2_crit_hyst temp2_crit_alarm")
     simulation(
         "card.sensors.engines.celsius = 95",

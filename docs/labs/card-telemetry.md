@@ -365,6 +365,8 @@ error 1: SENSOR CORRECTED, engines at 80.0 C, its warning limit is 80.0 C
 simulation> card.sensors.engines.celsius = 100
 >>> struct.unpack("<f", do(spam.run(handle, twenty_one, 4)))
 CardTooHot: The accelerator card refused run 4, and did none of it: it is too hot (TOO_HOT). Every program and activation is still there, so run it again once the card has cooled: its telemetry() says how hot it is, and past which limits. But if it works together with programs on other cards, load them all again first, this one too: what each has counted of the others' steps is no longer right.
+>>> do(spam.telemetry()).engines.past_critical
+True
 # cd /sys/class/hwmon/hwmon0 && grep . temp2_crit temp2_crit_hyst temp2_crit_alarm
 temp2_crit:100000
 temp2_crit_hyst:95000
@@ -392,6 +394,7 @@ error 3: SENSOR CORRECTED, memory does not answer
 | `(42.0,)` | spam's runs go on, as in step 3 |
 | `error 1: SENSOR CORRECTED, …` | The record of step 3, as a line in the kernel's log |
 | `CardTooHot: …` | The same error as in step 4: the card refused, and the driver passed it on |
+| `past_critical`, `True` | 🧵 The runtime's `telemetry()`, which reads hwmon's files here. This one is `temp2_crit_alarm`, which says 1 a few lines on |
 | `temp2_crit_hyst:95000` | How cool the engines have to be before the card works again. There is no writing this one or `temp2_crit` |
 | `95000`, after `echo 200000` | Step 6 again. The write succeeds, so read the file to know what you got |
 | `No data available` | The memory's sensor is silent, and reading its file fails. `temp3_fault` would say 1. A tool that took the failure for 0 would draw a very cold card |
