@@ -158,8 +158,8 @@ class NoTelemetry(RuntimeError):
     """There is nothing to read of how hot a card is.
 
     The card was described without `telemetry=True`, its firmware is not
-    looking at its sensors, or its driver does not read what they say: the
-    message says which, and what to do (docs/models/card-telemetry.md).
+    looking at its sensors, or under Linux the kernel has no files of them yet:
+    the message says which, and what to do (docs/models/card-telemetry.md).
     """
 
 

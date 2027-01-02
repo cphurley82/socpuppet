@@ -391,7 +391,7 @@ error 3: SENSOR CORRECTED, memory does not answer
 | `temp2_max_alarm:1` | The card is past the limit, and that is the card's own word: the driver compares nothing. A program can [sleep until this file changes](../models/card-linux-driver.md#how-hot-the-card-is) |
 | `(42.0,)` | spam's runs go on, as in step 3 |
 | `error 1: SENSOR CORRECTED, …` | The record of step 3, as a line in the kernel's log |
-| `CardTooHot: …` | The same error as in step 4: the card refused, and the driver passed it on. ⚠️ It says to ask `telemetry()`, which 🚧 does not read hwmon's files yet: on Linux, look in those |
+| `CardTooHot: …` | The same error as in step 4: the card refused, and the driver passed it on |
 | `temp2_crit_hyst:95000` | How cool the engines have to be before the card works again. There is no writing this one or `temp2_crit` |
 | `95000`, after `echo 200000` | Step 6 again. The write succeeds, so read the file to know what you got |
 | `No data available` | The memory's sensor is silent, and reading its file fails. `temp3_fault` would say 1. A tool that took the failure for 0 would draw a very cold card |

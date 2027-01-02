@@ -782,7 +782,7 @@ A card described with `errors=True, telemetry=True`, on those boards too, has �
 
 The Zephyr firmware does this, and so does 🎭 its stand-in.
 
-🧵 From Python, `card.telemetry()` is what the sensors say, in degrees and watts, and `card.set_warning("engines", 80.0)` moves a warning limit. A run that the card is too hot for raises `sp.CardTooHot`. `examples/card_too_hot.py` shows all three. The first two work [where the runtime works the card's registers itself](card-telemetry.md#-from-python), and 🚧 not through Linux's driver yet, which has both [in files](card-linux-driver.md#how-hot-the-card-is).
+🧵 From Python, `card.telemetry()` is what the sensors say, in degrees and watts, and `card.set_warning("engines", 80.0)` moves a warning limit. A run that the card is too hot for raises `sp.CardTooHot`. `examples/card_too_hot.py` shows all three. They work where the runtime works the card's registers itself and [through Linux's driver](card-telemetry.md#-from-python), where setting a limit takes root.
 
 ## Test it
 

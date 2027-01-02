@@ -216,8 +216,7 @@ class CardDriver(UserDriver, Protocol):
     def telemetry(self) -> Steps[CardTelemetry]:
         """What the card's sensors say.
 
-        Raises NoTelemetry if they say nothing, or if this driver does not
-        read them.
+        Raises NoTelemetry if they say nothing.
         """
         ...
 
@@ -225,8 +224,7 @@ class CardDriver(UserDriver, Protocol):
         """Have the card warn at `limit`, and return what it made of that.
 
         It is what this driver sets again whenever the card has been reset.
-        Raises NoTelemetry if the card has no such limits, or if this driver
-        does not set them.
+        Raises NoTelemetry if the card has no such limits.
         """
         ...
 
@@ -940,8 +938,11 @@ class Card(CardUser):
 
         Raises NoTelemetry for a card that was described without
         `telemetry=True`, for one that nobody has brought up since it was
-        reset, for one whose firmware is from before there was any, and for
-        one behind a driver that does not read it.
+        reset, and for one whose firmware is from before there was any.
+
+        🐧 Behind the card's Linux driver this is what hwmon's files say, for
+        any user. They have no `looks`, no `highest_warning`, and no
+        `hysteresis` of the power: each is None.
         """
         return (yield from self._driver.telemetry())
 
@@ -958,6 +959,12 @@ class Card(CardUser):
         💡 A reset of the card forgets its limits, and the runtime then sets
         this one again, before the card does anything else. It does so for as
         long as the runtime has the card.
+
+        🐧 Behind the card's Linux driver it takes root, and raises
+        PermissionError without. There the driver sets it again, for as long as
+        it has the card: the limit outlives this program. If the card is reset
+        meanwhile, this is no error, and returns the limit that the driver sets
+        as the card comes up.
 
         As for a request, a card that was reset by someone else is recovered
         first. Raises NoTelemetry as `telemetry` does, CardWasReset if the card

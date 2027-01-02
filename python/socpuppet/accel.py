@@ -50,6 +50,7 @@ from socpuppet.accelerator_errors import (
     SourceCounts,
 )
 from socpuppet.accelerator_host import Card, refusal_of
+from socpuppet.accelerator_hwmon import set_warning_of, telemetry_of
 from socpuppet.accelerator_messages import HostBuffer, Request, Response
 from socpuppet.accelerator_telemetry import CardTelemetry, Sensor
 from socpuppet.errors import (
@@ -61,7 +62,6 @@ from socpuppet.errors import (
     CardWasReset,
     NoChannel,
     NoErrorReports,
-    NoTelemetry,
 )
 from socpuppet.ops import Steps
 from socpuppet.regs import accelerator_request, accelerator_response
@@ -631,14 +631,27 @@ class AccelCardDriver(_CardFile):
             ) from error
 
     def telemetry(self) -> Steps[CardTelemetry]:
-        """Nothing yet: raises NoTelemetry. hwmon's files have it."""
+        """What hwmon's files say of the card, which any user may read.
+
+        ⚠️ They do not say all: `looks`, each `highest_warning` and the power's
+        `hysteresis` are None. Raises NoTelemetry if hwmon has nothing of the
+        card, and says why.
+        """
         yield from ()
-        raise _no_telemetry_yet()
+        return telemetry_of(_function_of(os.fstat(self._device)))
 
     def set_warning(self, sensor: Sensor, limit: float) -> Steps[float]:
-        """Nothing yet: raises NoTelemetry. hwmon's files have it."""
+        """Have the card warn at `limit`, and return what it made of that.
+
+        It needs root, or the right to write the sensor's file of hwmon's:
+        without, it raises PermissionError. ⚠️ The limit is the driver's from
+        then on, which sets it again after each reset for as long as it has the
+        card, though this program be gone.
+        """
         yield from ()
-        raise _no_telemetry_yet()
+        return set_warning_of(
+            _function_of(os.fstat(self._device)), sensor, limit
+        )
 
     @property
     def crash_dumps(self) -> tuple[bytes, ...]:
@@ -777,15 +790,6 @@ def assign_id(path: str | os.PathLike[str], accelerator_id: int) -> None:
         ) from error
     finally:
         os.close(opened)
-
-
-def _no_telemetry_yet() -> NoTelemetry:
-    return NoTelemetry(
-        "Linux has how hot the card is, and its limits, in hwmon's files, "
-        "beneath /sys/class/accel/accel0/device/hwmon for the first card, and "
-        "socpuppet.accel does not use them yet. "
-        "docs/models/card-linux-driver.md says what each file is."
-    )
 
 
 def _function_of(device: os.stat_result) -> Path:

@@ -548,6 +548,8 @@ socpuppet_accel 0000:00:04.0: error 2: SENSOR CONTAINED, engines at 100.0 C, its
 socpuppet_accel 0000:00:04.0: error 3: SENSOR CORRECTED, memory does not answer
 ```
 
+**From Python** it is `card.telemetry()`, in degrees and watts, and it works for any user. `card.set_warning("engines", 80.0)` sets a limit, for root, and returns what the card made of it; anyone else has a `PermissionError` that says so. hwmon has no file for three of the things that the runtime can say of a card whose registers it works itself, and here [each is `None`](card-telemetry.md#-from-python).
+
 **A program can sleep until an alarm goes off.** It reads the alarm's file, and waits for news of it with `poll`:
 
 ```python

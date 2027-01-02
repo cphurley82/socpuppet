@@ -144,20 +144,6 @@ class TestWhenAUserAsksTheKernelsDriverForItsCardsErrors:
             play(card.errors(), nothing_on_the_bus)
 
 
-class TestWhenAUserAsksTheKernelsDriverHowHotItsCardIs:
-    def test_it_is_told_where_the_kernel_has_it(self, driver_over):
-        card = sp.Card(driver_over())
-
-        with pytest.raises(sp.NoTelemetry, match="hwmon"):
-            play(card.telemetry(), nothing_on_the_bus)
-
-    def test_nor_can_it_set_a_limit_yet(self, driver_over):
-        card = sp.Card(driver_over())
-
-        with pytest.raises(sp.NoTelemetry, match="hwmon"):
-            play(card.set_warning("engines", 80.0), nothing_on_the_bus)
-
-
 #: What the kernel's driver says of a file whose card died: of its firmware,
 #: for the firmware's reason 3.
 DIED = {"fatal": accelerator_rings.FATAL_FIRMWARE, "fatal_where": 3}

@@ -32,9 +32,10 @@ class CardTemperature(NamedTuple):
     #: second. None if it has not looked yet, or if the sensor is `silent`.
     celsius: float | None
     #: Where the card says that it is warm, and the highest that this can be
-    #: set to (`Card.set_warning`).
+    #: set to (`Card.set_warning`). hwmon has no file for that, so under Linux
+    #: it is None: set_warning returns what the card made of one too high.
     warning: float
-    highest_warning: float
+    highest_warning: float | None
     #: Where the card stops its runs until it has cooled. Nobody can move it.
     critical: float
     #: How far below a limit it has to fall before it is back from it.
@@ -50,13 +51,14 @@ class CardTemperature(NamedTuple):
 class CardPower(NamedTuple):
     """🧵 What a card's power meter says, in watts.
 
-    Each is as a `CardTemperature`'s. A power has no critical limit.
+    Each is as a `CardTemperature`'s. A power has no critical limit, and under
+    Linux hwmon has no file for its hysteresis, which is None.
     """
 
     watts: float | None
     warning: float
-    highest_warning: float
-    hysteresis: float
+    highest_warning: float | None
+    hysteresis: float | None
     past_warning: bool
     silent: bool
 
@@ -72,8 +74,9 @@ class CardTelemetry(NamedTuple):
     #: What the whole card draws.
     power: CardPower
     #: How many looks the card has had at its sensors since it was powered on
-    #: or reset. If it stands still, so does the card's firmware.
-    looks: int
+    #: or reset. If it stands still, so does the card's firmware. Under Linux it
+    #: is None: hwmon has no file for it.
+    looks: int | None
 
 
 class _Measured(NamedTuple):
@@ -149,13 +152,7 @@ class TelemetryPage:
         `warning_wanted` is which that is, and `insist_on_warning` says when it
         is in force.
         """
-        if sensor not in _NUMBERS:
-            raise ValueError(
-                f"A card has no sensor {sensor!r} to set a limit of. It has "
-                f"these: {', '.join(_NUMBERS)}."
-            )
-        if math.isnan(limit):
-            raise ValueError(f"The limit for {sensor} is not a number.")
+        refuse_if_no_limit(sensor, limit)
         yield from self._refuse_if_nobody_looks()
         number = _NUMBERS[sensor]
         highest = yield from self._get_of(
@@ -319,6 +316,17 @@ class TelemetryPage:
             + register
         )
         return value - (1 << 32) if value >> 31 else value
+
+
+def refuse_if_no_limit(sensor: Sensor, limit: float) -> None:
+    """Raise ValueError unless a card has the sensor, and `limit` is one."""
+    if sensor not in _NUMBERS:
+        raise ValueError(
+            f"A card has no sensor {sensor!r} to set a limit of. It has "
+            f"these: {', '.join(_NUMBERS)}."
+        )
+    if math.isnan(limit):
+        raise ValueError(f"The limit for {sensor} is not a number.")
 
 
 def _nobody_looks() -> NoTelemetry:
