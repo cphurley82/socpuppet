@@ -7,6 +7,11 @@ say (docs/models/card-linux-driver.md). The guest runs
 tools/guest/watch_a_cards_heat.py, which asks the board here to heat the card,
 a scene at a time, and says what is in the files and in the kernel's log.
 
+The card runs 🎭 the stand-in for its firmware, and then the Zephyr firmware,
+each started from its ROM and booted by its driver. Some scenes are the
+stand-in's alone: they have the firmware do what the real one never does, and
+🧵 a script can be told to.
+
 They run where test_qemu_guest.py's do.
 """
 
@@ -24,7 +29,7 @@ from socpuppet.boards.accelerator_card import (
     scripted_firmware,
     scripted_images,
 )
-from socpuppet.boards.boot import from_host
+from socpuppet.boards.boot import from_host, from_rom
 from socpuppet.boards.guest_accelerator import guest_accelerator
 from socpuppet.regs import (
     accelerator_frontend,
@@ -32,11 +37,19 @@ from socpuppet.regs import (
     accelerator_telemetry,
 )
 from test_qemu_guest import REPO, pytestmark
-from test_qemu_guest_boots_cards import FIRMWARE_FILE, LOADER_FILE
+from test_qemu_guest_boots_cards import (
+    FIRMWARE_FILE,
+    LOADER_FILE,
+    the_files,  # noqa: F401 (a fixture)
+)
 from test_qemu_guest_reads_a_cards_errors import (
     ASKS,
     DOES,
+    THE_STAND_IN,
+    ZEPHYR,
+    ZEPHYR_FROM_HOST,
     as_it_is_asked,
+    built_to_run,
     the_scenes,
 )
 
@@ -45,6 +58,10 @@ pytestmark = [pytestmark, pytest.mark.long]
 WATCHES_A_CARDS_HEAT = REPO / "tools" / "guest" / "watch_a_cards_heat.py"
 OF_THE_HEAT = "guest: heat: "
 NINTH = accelerator_identity.INTERFACE_VERSION_NINTH
+#: What a card runs, besides those of the errors' tests.
+THE_STAND_IN_FROM_HOST = "the stand-in, booted by its driver"
+STARTS_BY_ITSELF = (THE_STAND_IN, ZEPHYR)
+BOOTED_BY_ITS_DRIVER = (THE_STAND_IN_FROM_HOST, ZEPHYR_FROM_HOST)
 #: The card's numbers for its engines' sensor and its memory's.
 ENGINES, MEMORY = 1, 2
 #: Many looks of the card's firmware, and fewer than the driver waits for.
@@ -84,14 +101,26 @@ def steps_that_have_its_sensors_say(said, card):
 
 
 def a_card_that_gets_hot(
-    *, script=None, boot=None, channels=2, errors=True, telemetry=True
+    cards_run=THE_STAND_IN,
+    firmware=None,
+    *,
+    script=None,
+    channels=2,
+    errors=True,
+    telemetry=True,
 ):
     """A guest's board whose card heats up as its host asks.
 
-    Its CPU plays `script`, which is the stand-in's unless told."""
+    It runs `cards_run`. The stand-in is played by `script`, which is the
+    ordinary one unless told."""
+    is_zephyr = cards_run in (ZEPHYR, ZEPHYR_FROM_HOST)
     board = guest_accelerator(
-        firmware=[script or scripted_firmware().script],
-        boot=boot,
+        firmware=None if is_zephyr else [script or scripted_firmware().script],
+        boot=(
+            from_host
+            if cards_run in BOOTED_BY_ITS_DRIVER
+            else {ZEPHYR: from_rom}.get(cards_run)
+        ),
         channels=channels,
         errors=errors,
         telemetry=telemetry,
@@ -109,8 +138,7 @@ def a_card_that_gets_hot(
         "hand", sp.ScriptedBusMaster(partial(as_it_is_asked, board.card, does))
     )
     board.platform.connect(hand.socket, board.card.bus.add_input())
-    board.platform.build()
-    return board
+    return built_to_run(cards_run, board, firmware)
 
 
 def what_the_guest_says(board, *scenes, files=None):
@@ -123,63 +151,68 @@ def what_the_guest_says(board, *scenes, files=None):
     )
 
 
-def of_the_stand_in(*scenes, boots_from_host):
-    """🎭 The scenes of a card whose firmware is the stand-in, which its
-    driver boots it with, or which is in its ROM."""
-    images = scripted_images()
-    return what_the_guest_says(
-        a_card_that_gets_hot(boot=from_host if boots_from_host else None),
-        *scenes,
-        files={LOADER_FILE: images.loader, FIRMWARE_FILE: images.firmware},
-    )
-
-
-BOTH = pytest.mark.parametrize(
-    "boots_from_host",
-    [
-        pytest.param(False, id="with its firmware in ROM"),
-        pytest.param(True, id="that its driver boots"),
-    ],
-    scope="class",
-)
-
-
 @pytest.fixture(scope="class")
-def scenes_of_heat(boots_from_host):
+def scenes_of(request, firmware):
+    """The scenes of a card that runs what it is told, and whose driver has the
+    files to boot it with."""
+
+    def play(cards_run, *scenes, **card):
+        if cards_run in (ZEPHYR, ZEPHYR_FROM_HOST):
+            files = request.getfixturevalue("the_files")
+        else:
+            images = scripted_images()
+            files = {LOADER_FILE: images.loader, FIRMWARE_FILE: images.firmware}
+        return what_the_guest_says(
+            a_card_that_gets_hot(cards_run, firmware, **card),
+            *scenes,
+            files=files,
+        )
+
+    return play
+
+
+@pytest.fixture(
+    scope="class", params=[*STARTS_BY_ITSELF, *BOOTED_BY_ITS_DRIVER]
+)
+def scenes_of_heat(request, scenes_of):
     """The scenes of a card that gets too hot, and whose sensor falls silent."""
-    return of_the_stand_in(
+    return scenes_of(
+        request.param,
         "the_files",
         "warm",
         "thirsty",
         "too_hot",
         "silent",
         "no_power_meter",
-        boots_from_host=boots_from_host,
     )
 
 
-@pytest.fixture(scope="class")
-def scenes_from_python():
+@pytest.fixture(
+    scope="class", params=[*STARTS_BY_ITSELF, *BOOTED_BY_ITS_DRIVER]
+)
+def scenes_from_python(request, scenes_of):
     """The scenes of a card that a program of Python's watches."""
-    return of_the_stand_in("from_python", boots_from_host=False)
+    return scenes_of(request.param, "from_python")
 
 
-@pytest.fixture(scope="class")
-def scenes_of_limits(boots_from_host):
+@pytest.fixture(
+    scope="class", params=[*STARTS_BY_ITSELF, *BOOTED_BY_ITS_DRIVER]
+)
+def scenes_of_limits(request, scenes_of):
     """The scenes of a card whose warning limits are set."""
-    return of_the_stand_in(
+    return scenes_of(
+        request.param,
         "a_limit",
         "after_a_death",
         "reset_beneath",
         "another_driver",
-        boots_from_host=boots_from_host,
     )
 
 
-@pytest.fixture(scope="class")
-def scenes_of_one_left_down():
+@pytest.fixture(scope="class", params=BOOTED_BY_ITS_DRIVER)
+def scenes_of_one_left_down(request, scenes_of):
     """The scenes of a card that has died too often to be booted again."""
-    return of_the_stand_in("down", boots_from_host=True)
+    return scenes_of(request.param, "down")
 
 
 def without_their_numbers(lines):
@@ -191,7 +224,6 @@ def without_their_numbers(lines):
     ]
 
 
-@BOTH
 @pytest.mark.platform(scope="class")
 class TestACardWithSensorsInTheGuest:
     def test_has_a_file_of_hwmons_for_each_thing_there_is_to_know(
@@ -386,7 +418,6 @@ class TestAProgramOfPythonsInTheGuest:
         assert scenes_from_python["from Python, silent"] == ["None"]
 
 
-@BOTH
 @pytest.mark.platform(scope="class")
 class TestAWarningLimitWrittenInTheGuest:
     def test_reads_back_as_the_nearest_that_makes_sense(self, scenes_of_limits):
@@ -472,9 +503,10 @@ class TestACardWithSensorsInTheGuestThatIsDown:
 
 @pytest.mark.platform
 class TestACardInTheGuestThatIsGivenUpAndHasItsFirmwareInRom:
-    def test_goes_on_saying_how_hot_it_is(self):
+    @pytest.mark.parametrize("cards_run", STARTS_BY_ITSELF)
+    def test_goes_on_saying_how_hot_it_is(self, scenes_of, cards_run):
         # A reset starts its firmware, whoever may use it after that.
-        scenes = of_the_stand_in("down", boots_from_host=False)
+        scenes = scenes_of(cards_run, "down")
 
         assert scenes["down, the readings"] == [
             "temp1_input -5500",
@@ -501,6 +533,7 @@ def hears_of_no_limit():
 
 @pytest.mark.platform
 class TestWhenTheFirmwareOfACardInTheGuestDoesNotTakeALimit:
+    # 🎭 The stand-in alone: the Zephyr firmware takes every one.
     def test_the_write_says_so_after_a_second_and_the_old_one_stays(self):
         scenes = what_the_guest_says(
             a_card_that_gets_hot(script=hears_of_no_limit()),
@@ -534,6 +567,7 @@ def has_no_memory_sensor():
 
 @pytest.mark.platform
 class TestACardInTheGuestThatHasOnlySomeOfTheSensors:
+    # 🎭 The stand-in alone: the Zephyr firmware is built for all four.
     def test_has_the_files_of_those_alone(self):
         scenes = what_the_guest_says(
             a_card_that_gets_hot(script=has_no_memory_sensor()), "the_files"
@@ -571,6 +605,7 @@ def says_its_highest_limit_late():
 
 @pytest.mark.platform
 class TestACardInTheGuestThatSaysItsLimitsLate:
+    # 🎭 The stand-in alone: the Zephyr firmware says them before its first look.
     def test_takes_a_limit_as_soon_as_hwmon_has_it(self):
         # So does one that somebody else resets as the driver reads them.
         scenes = what_the_guest_says(
@@ -583,11 +618,12 @@ class TestACardInTheGuestThatSaysItsLimitsLate:
 
 @pytest.mark.platform
 class TestACardWithSensorsInTheGuestThatOneProgramHasAtATime:
-    def test_has_its_own_limit_again_once_its_driver_has_gone(self):
+    @pytest.mark.parametrize("cards_run", STARTS_BY_ITSELF)
+    def test_has_its_own_limit_again_once_its_driver_has_gone(
+        self, scenes_of, cards_run
+    ):
         # With no data channels the driver does not reset it as it goes.
-        scenes = what_the_guest_says(
-            a_card_that_gets_hot(channels=0), "another_driver"
-        )
+        scenes = scenes_of(cards_run, "another_driver", channels=0)
 
         assert scenes["another driver, a limit"] == ["80000"]
         assert scenes["another driver, the card before it"] == ["90000"]
@@ -599,16 +635,16 @@ NO_SENSORS = ["None, counts []; job right"]
 
 @pytest.mark.platform
 class TestACardInTheGuestThatHwmonHasNothingOf:
-    def test_is_one_with_no_sensors(self):
-        scenes = what_the_guest_says(
-            a_card_that_gets_hot(telemetry=False), "no_sensors"
-        )
+    @pytest.mark.parametrize("cards_run", STARTS_BY_ITSELF)
+    def test_is_one_with_no_sensors(self, scenes_of, cards_run):
+        scenes = scenes_of(cards_run, "no_sensors", telemetry=False)
 
         assert scenes["no sensors"] == NO_SENSORS
         (why,) = scenes["no sensors, from Python"]
         assert "telemetry=True" in why
 
     def test_is_one_whose_firmware_is_from_before_there_were_any(self):
+        # 🎭 The stand-in alone: Zephyr's of that age is not built any more.
         from_before = firmware_that_speaks(
             accelerator_identity.INTERFACE_VERSION_EIGHTH
         )

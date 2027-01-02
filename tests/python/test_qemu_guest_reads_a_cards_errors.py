@@ -368,6 +368,12 @@ def a_card_that_fails(
         sp.ScriptedBusMaster(partial(as_it_is_asked, board.card, does)),
     )
     board.platform.connect(saboteur.socket, board.card.bus.add_input())
+    return built_to_run(cards_run, board, firmware)
+
+
+def built_to_run(cards_run, board, firmware):
+    """`board`, built, whose card has what it starts from: `cards_run` in its
+    flash with its ROM's program, its ROM's alone, or nothing for a script."""
     if cards_run == ZEPHYR_FROM_HOST:
         return built_with_no_flash(board, firmware)
     board.platform.build()
