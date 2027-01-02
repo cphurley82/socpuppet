@@ -1,10 +1,11 @@
-"""🐧 A workload crashes on a card in a QEMU guest, and is restarted.
+"""🐧 A workload crashes on a card in a QEMU guest, and Linux has its dump.
 
 The guest and its board are test_qemu_guest_reads_a_cards_errors.py's. The
 card contains the crash (docs/models/card-crashes.md), and its driver
-(drivers/accel/socpuppet) has little to do about it. The guest runs tools/guest/outlive_a_crash.py, which has a
-workload crash, a scene at a time, and says what its user and its neighbour
-have of it.
+(drivers/accel/socpuppet) logs it and hands its dump to devcoredump, the
+kernel's collector. The guest runs tools/guest/outlive_a_crash.py, which has a
+workload crash, a scene at a time, and says what its user, its neighbour and
+root have of it.
 
 They run where test_qemu_guest.py's do.
 """
@@ -18,13 +19,21 @@ from functools import partial
 import pytest
 
 import socpuppet as sp
-from socpuppet.tensor_operations import OPERATIONS
+from old_card import firmware_that_speaks
+from socpuppet.regs import (
+    accelerator_dump,
+    accelerator_event,
+    accelerator_identity,
+    tensor_engine,
+)
+from socpuppet.tensor_operations import ADD, OPERATIONS, RELU
 from test_qemu_guest import REPO, pytestmark
 from test_qemu_guest_reads_a_cards_errors import (
     CHANNELS,
     THE_STAND_IN,
     a_card_that_fails,
     the_scenes,
+    with_words_in_its_records,
 )
 
 pytestmark = [pytestmark, pytest.mark.long]
@@ -34,6 +43,10 @@ OF_THE_CRASH = "guest: crash: "
 #: What the program's operations are, which are its own `TRAPS` and `HANGS`.
 TRAPS, HANGS = 0x100, 0x101
 THIRTEEN = struct.pack("<f", 13)
+#: How many steps its program has, and which is the one that crashes.
+STEPS = 3
+CRASHES_AT = 1
+ROOM = accelerator_dump.LENGTH_MOST
 
 
 def a_copy_unless_it_is_thirteen(failure, operands, _parameters):
@@ -61,6 +74,15 @@ def what_the_guest_says(*scenes, channels=CHANNELS, script=None):
     )
 
 
+def word(data, offset):
+    return int.from_bytes(data[offset : offset + 4], "little")
+
+
+def the_dump_of(said):
+    [dump] = said
+    return sp.CrashDump.from_bytes(bytes.fromhex(dump))
+
+
 @pytest.fixture(scope="class")
 def scenes():
     """The scenes of a card with a channel for each of its users."""
@@ -70,7 +92,9 @@ def scenes():
     return what_the_guest_says(
         "a_crash",
         "a_hang",
+        "one_after_another",
         "given_back",
+        "after_resets",
         "beside_a_neighbour",
     )
 
@@ -86,12 +110,16 @@ class TestWhenAWorkloadInTheGuestCrashes:
     def test_its_user_has_it_back_by_a_restart(self, scenes):
         assert scenes["once restarted"] == ["right"]
 
-    def test_it_is_one_line_in_the_log(self, scenes):
+    def test_it_is_one_line_in_the_log_with_the_length_of_its_dump(
+        self, scenes
+    ):
         [line] = scenes["the log"]
+        [dump] = scenes["the dump"]
+        length = len(bytes.fromhex(dump))
 
         assert re.fullmatch(
             "error 1: ENGINE CONTAINED, engine 0 trapped at step 1, hit "
-            "channel 1, failed request [0-9]+",
+            f"channel 1, failed request [0-9]+; its dump has {length} bytes",
             line,
         )
 
@@ -102,6 +130,37 @@ class TestWhenAWorkloadInTheGuestCrashes:
         [line] = scenes["a hang"]
 
         assert "ENGINE CONTAINED, engine 0 hung at step 1, hit channel" in line
+
+    def test_root_alone_may_read_its_dump(self, scenes):
+        assert scenes["the dump's mode"] == ["600"]
+
+    def test_its_dump_says_what_crashed_and_whose_it_was(self, scenes):
+        dump = the_dump_of(scenes["the dump"])
+
+        assert dump.reason == accelerator_dump.REASON_TRAPPED
+        assert (dump.engine, dump.step, dump.steps) == (0, CRASHES_AT, STEPS)
+        assert (dump.channel, dump.error, dump.missed) == (1, 1, 0)
+        [line] = scenes["the log"]
+        assert f"failed request {dump.request};" in line
+
+    def test_its_dump_has_the_engine_the_steps_and_what_they_were_given(
+        self, scenes
+    ):
+        dump = the_dump_of(scenes["the dump"])
+
+        assert [step.operation for step in dump.descriptors] == [
+            RELU,
+            TRAPS,
+            ADD,
+        ]
+        assert dump.operands[0].data == THIRTEEN
+        fault = word(dump.registers.data, tensor_engine.FAULT)
+        assert fault == tensor_engine.FAULT_TRAPPED
+
+    def test_its_dump_has_nothing_of_its_neighbours(self, scenes):
+        [dump] = scenes["the first crash's file"]
+
+        assert b"eggs" not in bytes.fromhex(dump)
 
     def test_its_neighbours_runs_are_answered_all_the_while(self, scenes):
         assert scenes["eggs runs"] == ["right", "right", "right"]
@@ -115,3 +174,83 @@ class TestWhenAWorkloadInTheGuestCrashes:
 
     def test_once_restarted_and_deactivated_it_cannot_be_run(self, scenes):
         assert scenes["given back"] == ["ENOENT"]
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenWorkloadsInTheGuestCrashOneAfterAnother:
+    def test_the_second_is_thrown_away_while_the_first_is_there(self, scenes):
+        [line] = scenes["the second crash"]
+        assert "; its dump has" in line
+        first, second = (
+            scenes[f"the {which} crash's file"] for which in ("first", "second")
+        )
+
+        assert second == first
+
+    def test_the_card_has_room_again_at_once_for_the_one_after(self, scenes):
+        first, third = (
+            the_dump_of(scenes[f"the {which} crash's file"])
+            for which in ("first", "third")
+        )
+
+        assert third.error == first.error + 2
+        # None went without, the one that the collector threw away neither.
+        assert third.missed == 0
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenAWorkloadCrashesOnceTheGuestsCardWasReset:
+    @pytest.mark.parametrize(
+        "how", ["by its user", "by its death", "beneath its driver"]
+    )
+    def test_its_dump_reaches_the_collector_as_before(self, scenes, how):
+        assert scenes[f"after a reset {how}"] == ["a dump"]
+
+
+@pytest.mark.platform
+class TestWhenAWorkloadCrashesOnACardWithNoDataChannels:
+    def test_its_one_user_is_told_and_the_collector_has_the_dump(self):
+        scenes = what_the_guest_says("a_crash", channels=0)
+
+        assert scenes["the run"] == ["CRASHED"]
+        assert scenes["once restarted"] == ["right"]
+        dump = the_dump_of(scenes["the dump"])
+        assert (dump.channel, dump.operands[0].data) == (0, THIRTEEN)
+
+
+@pytest.mark.platform
+class TestWhenACardSaysItsDumpIsLongerThanThereIsRoomFor:
+    def test_the_driver_takes_as_much_as_there_is_room_for_and_says_so(self):
+        scenes = what_the_guest_says(
+            "too_long",
+            script=with_words_in_its_records(
+                {accelerator_event.DUMP: 2 * ROOM}
+            ),
+        )
+
+        [line] = scenes["too long"]
+        assert line.endswith(
+            f"; its dump has {2 * ROOM} bytes, it says, and there is room for "
+            f"{ROOM}"
+        )
+        assert scenes["too long, its file"] == [str(ROOM)]
+
+
+@pytest.mark.platform
+class TestWhenTheFirmwareOfACardIsFromBeforeThereWereDumps:
+    def test_the_driver_gives_it_no_room_until_a_reset_brings_newer(self):
+        before_dumps_and_after = firmware_that_speaks(
+            accelerator_identity.INTERFACE_VERSION_SEVENTH,
+            accelerator_identity.INTERFACE_VERSION_EIGHTH,
+        )
+        scenes = what_the_guest_says(
+            "by_what_it_speaks", script=before_dumps_and_after.script
+        )
+
+        # Real firmware of that age has no use for the bit. The stand-in would
+        # dump all the same, and so the log tells of it.
+        assert scenes["from before, its room"] == ["none"]
+        [line] = scenes["from before, the log"]
+        assert line.startswith("error 1: ENGINE CONTAINED, engine 0 trapped at")
+        assert "dump" not in line
+        assert scenes["once it is newer"] == ["a dump"]

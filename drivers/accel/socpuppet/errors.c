@@ -14,6 +14,10 @@
  * errors than the ring has room for goes on, and counts those it has no record
  * of. So nothing here is ever counted by adding records up.
  *
+ * The record of an engine's crash may have a dump with it, which the card writes
+ * behind the ring, and which goes to the kernel's collector: see
+ * docs/models/card-crashes.md, "What the host's driver has to do".
+ *
  * All that waits here waits for the card, so the interrupt's handler is a
  * thread, and what it shares with the others is guarded by a mutex.
  */
@@ -21,13 +25,16 @@
 #include <linux/bitfield.h>
 #include <linux/build_bug.h>
 #include <linux/cleanup.h>
+#include <linux/devcoredump.h>
 #include <linux/dma-mapping.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/ratelimit.h>
+#include <linux/vmalloc.h>
 
 #include <drm/drm_managed.h>
 
+#include <socpuppet/regs/accelerator_dump.h>
 #include <socpuppet/regs/accelerator_event.h>
 #include <socpuppet/regs/accelerator_rings.h>
 
@@ -37,6 +44,9 @@
 /* How many records the ring has slots for: one is always empty. */
 #define SP_EVENT_SLOTS		32
 #define SP_EVENT_WORDS		(ACCELERATOR_EVENT_SIZE / sizeof(__le32))
+/* How many bytes those take, and how many more there are for a crash dump. */
+#define SP_RING_SIZE		(SP_EVENT_SLOTS * ACCELERATOR_EVENT_SIZE)
+#define SP_ROOM_SIZE		ACCELERATOR_DUMP_LENGTH_MOST
 /* How long the driver waits for a card that has nothing else to do to take to
  * the ring, or let go of it, and how often it looks.
  */
@@ -219,8 +229,50 @@ static const char *sp_errors_source(u32 source)
 						 "an unknown source";
 }
 
-/* Give the kernel's log a line about the error that @record is of. */
-static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
+/* Let the card write a crash dump behind the ring. */
+static void sp_errors_hand_over_the_room(struct sp_errors *errors)
+{
+	lockdep_assert_held(&errors->lock);
+	/* Somebody else may have reset the card, and to write ENABLE now would
+	 * enable a ring that is nowhere.
+	 */
+	errors->has_given_room = sp_errors_is_enabled(errors);
+	if (errors->has_given_room)
+		sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_CONTROL,
+			      ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE |
+			      ACCELERATOR_RINGS_EVENT_CONTROL_DUMP_ROOM);
+}
+
+/* How many bytes of crash dump the card says go with @record. That is not to be
+ * trusted. None do if the card has been given no room.
+ */
+static u32 sp_errors_dump_length(struct sp_errors *errors, const __le32 *record)
+{
+	if (!errors->has_given_room ||
+	    le32_to_cpu(record[ACCELERATOR_EVENT_SOURCE / sizeof(__le32)]) !=
+	    ACCELERATOR_EVENT_SOURCE_ENGINE)
+		return 0;
+	return le32_to_cpu(record[ACCELERATOR_EVENT_DUMP / sizeof(__le32)]);
+}
+
+/* Copy the @length bytes of a crash dump, and let the card write the next. It is
+ * NULL if there is no memory for a copy, which the kernel's log says by itself.
+ */
+static void *sp_errors_take_dump(struct sp_errors *errors, size_t length)
+{
+	void *dump = vmalloc(length);
+
+	if (dump)
+		memcpy(dump, (void *)errors->ring + SP_RING_SIZE, length);
+	sp_errors_hand_over_the_room(errors);
+	return dump;
+}
+
+/* Give the kernel's log a line about the error that @record is of, whose crash
+ * dump has @dump_length bytes, as the card says.
+ */
+static void sp_errors_log(struct sp_errors *errors, const __le32 *record,
+			  u32 dump_length)
 {
 	u32 sequence = le32_to_cpu(record[ACCELERATOR_EVENT_SEQUENCE / sizeof(__le32)]);
 	u32 source = le32_to_cpu(record[ACCELERATOR_EVENT_SOURCE / sizeof(__le32)]);
@@ -269,12 +321,35 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 		n += scnprintf(line + n, sizeof(line) - n, " on engine %u",
 			       FIELD_GET(ACCELERATOR_EVENT_ENGINE_NUMBER_MASK,
 					 engine));
+	/* Its length and no more: what is in it is a user's. */
+	if (dump_length)
+		n += scnprintf(line + n, sizeof(line) - n,
+			       "; its dump has %u bytes", dump_length);
+	if (dump_length > SP_ROOM_SIZE)
+		n += scnprintf(line + n, sizeof(line) - n,
+			       ", it says, and there is room for %u",
+			       SP_ROOM_SIZE);
 	if (missed)
 		scnprintf(line + n, sizeof(line) - n,
 			  " (%u before it have no record)", missed);
 	dev_printk(sp_severities[severity].level, errors->dev,
 		   "error %u: %s %s, %s\n", sequence,
 		   sp_errors_source(source), sp_severities[severity].name, line);
+}
+
+/* See to the error that @record is of. */
+static void sp_errors_see_to(struct sp_errors *errors, const __le32 *record)
+{
+	u32 says = sp_errors_dump_length(errors, record);
+	size_t length = min(says, SP_ROOM_SIZE);
+	void *dump = NULL;
+
+	if (length)
+		dump = sp_errors_take_dump(errors, length);
+	sp_errors_log(errors, record, says);
+	/* The collector frees it, be it at once: it keeps one for each card. */
+	if (dump)
+		dev_coredumpv(errors->dev, dump, length, GFP_KERNEL);
 }
 
 /* Say so if there are errors with no record that there were not. */
@@ -321,8 +396,8 @@ bool sp_errors_read_records(struct sp_errors *errors)
 	sp_errors_notice_a_reset(errors);
 	if (errors->set_up && is_a_slot) {
 		while (errors->head != tail) {
-			sp_errors_log(errors,
-				      errors->ring + errors->head * SP_EVENT_WORDS);
+			sp_errors_see_to(errors,
+					 errors->ring + errors->head * SP_EVENT_WORDS);
 			errors->seen_to++;
 			errors->head = (errors->head + 1) % SP_EVENT_SLOTS;
 		}
@@ -442,11 +517,26 @@ void sp_errors_enable(struct sp_errors *errors)
 	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_CONTROL,
 		      ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE);
 	errors->set_up = true;
+	errors->has_given_room = false;
 	if (read_poll_timeout(sp_errors_is_ready_or_dead, is_so, is_so,
 			      SP_EVENT_LOOK_US, SP_EVENT_PATIENCE_US, false,
 			      errors))
 		dev_warn(errors->dev,
 			 "the card has not taken to its event ring yet: until it does, there are no records of its errors\n");
+}
+
+bool sp_errors_has_room(struct sp_errors *errors)
+{
+	return errors->reported && errors->has_room;
+}
+
+void sp_errors_give_room(struct sp_errors *errors)
+{
+	guard(mutex)(&errors->lock);
+	sp_errors_notice_a_reset(errors);
+	/* There may be a dump in it that has not been read. */
+	if (!errors->has_given_room)
+		sp_errors_hand_over_the_room(errors);
 }
 
 void sp_errors_disable(struct sp_errors *errors)
@@ -505,9 +595,18 @@ int sp_errors_init(struct sp_errors *errors, struct drm_device *drm,
 	errors->last = sp_errors_get(errors, ACCELERATOR_RINGS_ERROR_SEQUENCE);
 	errors->lost = sp_errors_get(errors, ACCELERATOR_RINGS_EVENTS_LOST);
 	sp_errors_start_from_here(errors);
-	errors->ring = dmam_alloc_coherent(drm->dev,
-					   SP_EVENT_SLOTS * ACCELERATOR_EVENT_SIZE,
-					   &errors->ring_dma, GFP_KERNEL);
+	/* A dump is for the kernel's collector alone, which a kernel may be built
+	 * without. And a card does without dumps sooner than without its ring.
+	 */
+	if (IS_ENABLED(CONFIG_DEV_COREDUMP))
+		errors->ring = dmam_alloc_coherent(drm->dev,
+						   SP_RING_SIZE + SP_ROOM_SIZE,
+						   &errors->ring_dma,
+						   GFP_KERNEL | __GFP_NOWARN);
+	errors->has_room = errors->ring;
+	if (!errors->ring)
+		errors->ring = dmam_alloc_coherent(drm->dev, SP_RING_SIZE,
+						   &errors->ring_dma, GFP_KERNEL);
 	return errors->ring ? 0 : -ENOMEM;
 }
 

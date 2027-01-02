@@ -109,13 +109,14 @@ struct sp_card {
 	 */
 	struct mutex starting;
 	/* Held while the driver has a question of its own for the card, on the
-	 * control channel of one with data channels: one is asked at a time.
+	 * control channel: one is asked at a time.
 	 */
 	struct mutex asking;
-	/* Where a card with data channels says what it is, when asked that. The
-	 * version of the host interface that its firmware speaks is kept, with
-	 * how many times the control channel had been enabled when it said so.
-	 * @asking guards them.
+	/* Where the card says what it is, if the driver has to ask: it has data
+	 * channels, or there is room for its crash dumps. The version of the
+	 * host interface that its firmware speaks is kept, with how many times
+	 * the control channel had been enabled when it said so. @asking guards
+	 * them.
 	 */
 	__le32 *identity;
 	dma_addr_t identity_dma;
@@ -390,6 +391,69 @@ static void sp_watching(struct work_struct *work)
 }
 
 /*
+ * Ask the card which version of the host interface its firmware speaks, on the
+ * control channel, unless it has said since that was last enabled.
+ */
+static int sp_ask_what_it_speaks(struct sp_card *card)
+{
+	struct sp_channel *control = &card->channels[SP_CONTROL_CHANNEL];
+	__le32 request[SP_REQUEST_WORDS] = {
+		[ACCELERATOR_REQUEST_OPCODE / sizeof(__le32)] =
+			cpu_to_le32(ACCELERATOR_REQUEST_OPCODE_IDENTIFY),
+		[ACCELERATOR_REQUEST_TO_HOST_LOW / sizeof(__le32)] =
+			cpu_to_le32(lower_32_bits(card->identity_dma)),
+		[ACCELERATOR_REQUEST_TO_HOST_HIGH / sizeof(__le32)] =
+			cpu_to_le32(upper_32_bits(card->identity_dma)),
+		[ACCELERATOR_REQUEST_TO_HOST_LENGTH / sizeof(__le32)] =
+			cpu_to_le32(ACCELERATOR_IDENTITY_SIZE),
+	};
+	__le32 response[SP_RESPONSE_WORDS];
+	unsigned long enablings;
+	int ret;
+
+	lockdep_assert_held(&card->asking);
+	/* Before it is asked: it may be reset, and enabled, once it has said. */
+	enablings = READ_ONCE(control->enablings);
+	if (card->spoke_at == enablings)
+		return 0;
+	ret = sp_channel_ask(control, request, response);
+	if (ret)
+		return ret;
+	if (le32_to_cpu(response[ACCELERATOR_RESPONSE_STATUS /
+				 sizeof(__le32)]) !=
+	    ACCELERATOR_RESPONSE_STATUS_OK)
+		return -EREMOTEIO;
+	card->speaks = le32_to_cpu(card->identity[ACCELERATOR_IDENTITY_INTERFACE_VERSION /
+						  sizeof(__le32)]);
+	card->spoke_at = enablings;
+	return 0;
+}
+
+/*
+ * Have the card write a crash dump of each workload that crashes, if there is room
+ * for one and its firmware knows of them. The control channel is ready. On a card
+ * that has no other it is a program's, which has not been told so yet: the question
+ * is in nobody's way, unless another thread of that program's sends or receives
+ * before its ENABLE is over. A card that will not say what it speaks gets no
+ * room, and that is no failure.
+ */
+static int sp_give_room_for_dumps(struct sp_card *card)
+{
+	int ret;
+
+	if (!sp_errors_has_room(&card->errors))
+		return 0;
+	ret = mutex_lock_killable(&card->asking);
+	if (ret)
+		return ret;
+	ret = sp_ask_what_it_speaks(card);
+	if (!ret && card->speaks >= ACCELERATOR_IDENTITY_INTERFACE_VERSION_EIGHTH)
+		sp_errors_give_room(&card->errors);
+	mutex_unlock(&card->asking);
+	return ret == -EREMOTEIO ? 0 : ret;
+}
+
+/*
  * Enable @channel, once the card's firmware is there to answer. Every other
  * channel goes on as it was, unless with @reset: then the card is reset before
  * that, and with it every channel. A card that boots from its host is reset by
@@ -413,16 +477,23 @@ static int sp_start(struct sp_channel *channel, bool reset)
 	/* Somebody else may have reset it, which nobody tells the driver. */
 	if (!ret)
 		sp_telemetry_set_the_limits(&card->telemetry);
-	if (!ret && channel->number)
+	if (!ret && channel->number) {
 		ret = sp_enable_control(card);
+		/* Nobody is refused a channel for want of dumps. */
+		if (!ret)
+			sp_give_room_for_dumps(card);
+	}
 	/* Not under the card's lock: it waits for the card's firmware, and if
 	 * that has hung it is a reset, which takes the lock, that mends it.
 	 */
 	if (!ret)
 		ret = sp_channel_enable(channel);
 	/* The card's own channel was enabled by this, and not above. */
-	if (!ret && !channel->number)
+	if (!ret && !channel->number) {
 		sp_errors_enable(&card->errors);
+		/* An answer that is late would be taken for one of the file's. */
+		ret = sp_give_room_for_dumps(card);
+	}
 	/* If it is a death that took the channel, the program is to find that
 	 * out from STATE, and the card's interrupt may not have been seen to.
 	 */
@@ -551,45 +622,6 @@ static bool sp_is_of_activations(u32 opcode)
 {
 	return opcode == ACCELERATOR_REQUEST_OPCODE_ACTIVATE ||
 	       opcode == ACCELERATOR_REQUEST_OPCODE_DEACTIVATE;
-}
-
-/*
- * Ask the card which version of the host interface its firmware speaks, on the
- * control channel, unless it has said since that was last enabled.
- */
-static int sp_ask_what_it_speaks(struct sp_card *card)
-{
-	struct sp_channel *control = &card->channels[SP_CONTROL_CHANNEL];
-	__le32 request[SP_REQUEST_WORDS] = {
-		[ACCELERATOR_REQUEST_OPCODE / sizeof(__le32)] =
-			cpu_to_le32(ACCELERATOR_REQUEST_OPCODE_IDENTIFY),
-		[ACCELERATOR_REQUEST_TO_HOST_LOW / sizeof(__le32)] =
-			cpu_to_le32(lower_32_bits(card->identity_dma)),
-		[ACCELERATOR_REQUEST_TO_HOST_HIGH / sizeof(__le32)] =
-			cpu_to_le32(upper_32_bits(card->identity_dma)),
-		[ACCELERATOR_REQUEST_TO_HOST_LENGTH / sizeof(__le32)] =
-			cpu_to_le32(ACCELERATOR_IDENTITY_SIZE),
-	};
-	__le32 response[SP_RESPONSE_WORDS];
-	unsigned long enablings;
-	int ret;
-
-	lockdep_assert_held(&card->asking);
-	/* Before it is asked: it may be reset, and enabled, once it has said. */
-	enablings = READ_ONCE(control->enablings);
-	if (card->spoke_at == enablings)
-		return 0;
-	ret = sp_channel_ask(control, request, response);
-	if (ret)
-		return ret;
-	if (le32_to_cpu(response[ACCELERATOR_RESPONSE_STATUS /
-				 sizeof(__le32)]) !=
-	    ACCELERATOR_RESPONSE_STATUS_OK)
-		return -EREMOTEIO;
-	card->speaks = le32_to_cpu(card->identity[ACCELERATOR_IDENTITY_INTERFACE_VERSION /
-						  sizeof(__le32)]);
-	card->spoke_at = enablings;
-	return 0;
 }
 
 /*
@@ -1166,7 +1198,7 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	/* Before its DMA is let through, which may be to what was another's. */
 	sp_reset_what_was_left_enabled(card);
 	pci_set_master(pdev);
-	if (card->data_channels) {
+	if (card->data_channels || sp_errors_has_room(&card->errors)) {
 		card->identity = dmam_alloc_coherent(dev,
 						     ACCELERATOR_IDENTITY_SIZE,
 						     &card->identity_dma,

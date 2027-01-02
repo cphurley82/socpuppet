@@ -25,6 +25,7 @@ from cast import ROM_FOR_A_32_BIT_CPU
 from elf_files import symbol_in
 from riscv_program import SPIN, machine_code
 from scripts import with_a_say
+from socpuppet.accelerator_firmware import _EVENT_AT
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
@@ -154,10 +155,17 @@ def a_death(card):
     yield from ()
 
 
+#: Longer than the driver takes to have its questions answered by a card that it
+#: has enabled.
+THE_DRIVER_ASKS = sp.ms(10)
+
+
 def deaths_running(card):
-    """A death each time that the card's firmware is ready."""
+    """A death each time that the card's firmware is ready, and has answered
+    what the driver asks of it then. That is not a request answered."""
     for _ in range(DEATHS):
         yield from until_the_card_is(ready=True)
+        yield sp.wait(THE_DRIVER_ASKS)
         yield from a_death(card)
         yield from until_the_card_is(ready=False)
 
@@ -269,14 +277,14 @@ def with_words_in_its_records(*words):
 
     def script():
         records = iter(words)
-        steps = scripted_firmware().script()
+        firmware = scripted_firmware()
+        # Where it puts a record together. It writes other things as long.
+        a_record = firmware._own + _EVENT_AT
+        steps = firmware.script()
         answer = None
         while True:
             operation = steps.send(answer)
-            if (
-                operation.kind == "write"
-                and len(operation.operands[1]) == accelerator_event.SIZE
-            ):
+            if operation.kind == "write" and operation.operands[0] == a_record:
                 at, record = operation.operands
                 record = bytearray(record)
                 for where, word in next(records).items():

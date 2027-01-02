@@ -356,12 +356,13 @@ int sp_channel_send(struct sp_channel *channel, const __le32 *request, u32 id,
 	return ret;
 }
 
-int sp_channel_receive(struct sp_channel *channel, __le32 *response)
+/* Take the next response. */
+static int sp_channel_take(struct sp_channel *channel, __le32 *response)
 {
 	struct sp_sent *sent;
 	u32 tail, head, id;
 
-	guard(mutex)(&channel->receiving);
+	lockdep_assert_held(&channel->receiving);
 	if (sp_channel_is_lost(channel))
 		return -EIO;
 	tail = sp_channel_read(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL);
@@ -376,12 +377,22 @@ int sp_channel_receive(struct sp_channel *channel, __le32 *response)
 	WRITE_ONCE(channel->response_head, (head + 1) % SP_SLOTS);
 	sp_channel_write(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_HEAD,
 			 channel->response_head);
-	WRITE_ONCE(channel->answers, channel->answers + 1);
 	id = le32_to_cpu(response[ACCELERATOR_RESPONSE_ID / sizeof(__le32)]);
 	sent = xa_erase(&channel->unanswered, id);
 	sp_channel_note(channel, sent, response);
 	sp_release_sent(sent);
 	return 0;
+}
+
+int sp_channel_receive(struct sp_channel *channel, __le32 *response)
+{
+	int ret;
+
+	guard(mutex)(&channel->receiving);
+	ret = sp_channel_take(channel, response);
+	if (!ret)
+		WRITE_ONCE(channel->answers, channel->answers + 1);
+	return ret;
 }
 
 /* Whether there is a response to take, or the channel is lost. */
@@ -423,8 +434,10 @@ int sp_channel_ask(struct sp_channel *channel, __le32 *request,
 	do {
 		ret = sp_channel_wait(channel, sp_channel_has_news_of_the_last,
 				      deadline);
-		if (!ret)
-			ret = sp_channel_receive(channel, response);
+		if (ret)
+			break;
+		scoped_guard(mutex, &channel->receiving)
+			ret = sp_channel_take(channel, response);
 	} while (!ret &&
 		 response[ACCELERATOR_RESPONSE_ID / sizeof(__le32)] != id);
 	return ret == -EAGAIN ? -EIO : ret;
