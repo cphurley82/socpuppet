@@ -38,10 +38,11 @@ from socpuppet.boards.accelerator import (
     bring_up_the_card,
     card_registers,
 )
-from socpuppet.boards.accelerator_card import SENSORS_BASE
+from socpuppet.boards.accelerator_card import FRONTEND_BASE, SENSORS_BASE
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.regs import (
     accelerator_event,
+    accelerator_frontend,
     accelerator_identity,
     accelerator_request,
     accelerator_response,
@@ -138,10 +139,17 @@ def on_a_card(programs):
     return, and the platform, which has recorded all that the card sent.
 
     `set_up(sensors)` is done before the card's power is on, and `say` has a
-    say in what the host is told (`scripts.with_a_say`)."""
+    say in what the host is told (`scripts.with_a_say`). `look_on(peek)` is
+    done at every moment that something happens at, each a microsecond or less
+    after the last. `peek(address)` is a word as the card's own CPU sees it."""
 
     def run(
-        steps=nothing_more, *, engines=1, set_up=lambda sensors: None, say=None
+        steps=nothing_more,
+        *,
+        engines=1,
+        set_up=lambda sensors: None,
+        say=None,
+        look_on=None,
     ):
         returned = []
         images = programs.images()
@@ -182,12 +190,24 @@ def on_a_card(programs):
             trace=True,
             operations=OPERATIONS_THAT_FAIL_TOO,
         )
+        if look_on is not None:
+            board.platform.quantum = sp.us(1)
         set_up(board.card.sensors)
         board.platform.build()
         programs.load(board.platform, board.card)
+
+        def is_over():
+            if look_on is not None:
+                look_on(
+                    lambda address: board.platform.peek32(
+                        address, via=board.card.cpu.socket
+                    )
+                )
+            return bool(returned)
+
         # Far longer than any test here needs, and it ends one that would
         # never finish.
-        board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
+        board.platform.run_until(is_over, timeout=sp.s(5))
         assert returned, "The host's script did not get to its end."
         return returned[0], board.platform
 
@@ -255,6 +275,39 @@ class TestTheTelemetryPage:
             (temperature, None, None, 0, 85_000, 90_000, 95_000, 5_000),
             (power, None, None, 0, 75_000, 100_000, 0, 5_000),
         ]
+
+    def test_has_all_of_a_sensor_once_it_has_its_warning_limit(
+        self, on_a_card, programs
+    ):
+        """A host takes a card whose `WARNING` is 0 for one whose firmware has
+        not started, and one whose `LOOKS` is."""
+        seen = []
+
+        def look_on(peek):
+            page = the_page(peek)
+            if not seen or page != seen[-1]:
+                seen.append(page)
+
+        on_a_card(
+            lambda rig: rig.telemetry.wait_until_it_has_looked(1),
+            look_on=look_on,
+        )
+
+        whole = seen[-1]
+        assert whole.looks > 0
+        for page in seen:
+            for number in ALL:
+                if page.warnings[number] != 0:
+                    assert page.the_rest[number] == whole.the_rest[number]
+            if page.looks != 0:
+                assert page == whole
+        if programs.script is None:
+            # ⚠️ Or nobody looked while it was being filled in. 🎭 A script
+            # does that in no time.
+            assert any(
+                any(page.the_rest[BOARD]) and not any(page.warnings)
+                for page in seen
+            )
 
     def test_has_what_every_sensor_says_in_thousandths(self, on_a_card):
         def steps(rig):
@@ -1104,6 +1157,45 @@ def stick_the_bus(rig):
     """Have a sensor hold the bus's clock low, once every one has answered."""
     yield from rig.telemetry.wait_until_it_has_looked(1)
     rig.sensors.board.holds_the_clock = True
+
+
+class Page(NamedTuple):
+    """What a host may go by before the first look."""
+
+    looks: int
+    #: Of each sensor: its warning limit, and its kind and other limits.
+    warnings: tuple[int, ...]
+    the_rest: tuple[tuple[int, ...], ...]
+
+
+def the_page(peek):
+    """The telemetry page as it is now, looked at with `peek`."""
+    at = FRONTEND_BASE + accelerator_frontend.SIZE
+    sensors = [
+        at
+        + accelerator_telemetry.SENSOR
+        + number * accelerator_telemetry.SENSOR_STRIDE
+        for number in ALL
+    ]
+    return Page(
+        looks=peek(at + accelerator_telemetry.LOOKS),
+        warnings=tuple(
+            peek(each + accelerator_telemetry.SENSOR_WARNING)
+            for each in sensors
+        ),
+        the_rest=tuple(
+            tuple(
+                peek(each + offset)
+                for offset in (
+                    accelerator_telemetry.SENSOR_KIND,
+                    accelerator_telemetry.SENSOR_CRITICAL,
+                    accelerator_telemetry.SENSOR_WARNING_HIGHEST,
+                    accelerator_telemetry.SENSOR_HYSTERESIS,
+                )
+            )
+            for each in sensors
+        ),
+    )
 
 
 class Times(NamedTuple):
