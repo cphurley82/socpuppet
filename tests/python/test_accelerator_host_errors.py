@@ -48,10 +48,12 @@ from socpuppet.regs import (
     accelerator_event,
     accelerator_frontend,
     accelerator_rings,
+    accelerator_telemetry,
     tensor_engine,
 )
 
 MEMORY = accelerator_event.SOURCE_MEMORY
+SENSOR = accelerator_event.SOURCE_SENSOR
 ENGINE = accelerator_event.SOURCE_ENGINE
 FIRMWARE = accelerator_event.SOURCE_FIRMWARE
 CORRECTED = accelerator_event.SEVERITY_CORRECTED
@@ -1128,6 +1130,65 @@ class TestWhenADriverReadsACardsRecords:
         assert [record.event.sequence for record in errors.records] == [1, 2]
 
 
+class TestWhenTwoReadTheRecordOfASensorAtOnce:
+    def test_there_is_one_record_of_it(self):
+        """💡 One is put aside as it reads the limit that the sensor is past."""
+        page = 0x1000
+        limit = (
+            page
+            + accelerator_telemetry.SENSOR
+            + accelerator_telemetry.SENSOR_WARNING
+        )
+        record = Event(1, SENSOR, CORRECTED, where=0, reading=70_000)
+        card = CardOfRegisters(
+            {accelerator_rings.TELEMETRY: page, limit: 70_000},
+            records=[record],
+        )
+        card.play(card.reader.enable())
+        card.registers |= {
+            accelerator_rings.ERROR_SEQUENCE: 1,
+            accelerator_rings.EVENT_TAIL: 1,
+        }
+        put_aside = card.reader.look()
+        operation = card.play_until(
+            lambda each: each == sp.read32(limit), put_aside
+        )
+
+        card.play(card.reader.look())
+        card.play(going_on(put_aside, operation))
+        errors = card.play(card.reader.errors())
+
+        assert errors.records == (sp.ErrorRecord(record, limit=70_000),)
+
+
+class TestWhenARecordNamesASensorThatNoCardHas:
+    @pytest.mark.parametrize("number", [8, accelerator_event.WHERE_UNKNOWN])
+    def test_nothing_is_read_where_its_limits_would_be(self, number):
+        """💡 That is somebody else's registers."""
+        page = 0x1000
+        record = Event(1, SENSOR, CORRECTED, where=number, reading=90_000)
+        card = CardOfRegisters(
+            {accelerator_rings.TELEMETRY: page}, records=[record]
+        )
+        card.play(card.reader.enable())
+        card.registers |= {
+            accelerator_rings.ERROR_SEQUENCE: 1,
+            accelerator_rings.EVENT_TAIL: 1,
+        }
+        reached = []
+
+        def bus(operation):
+            reached.append(operation.operands[0])
+            return card.answer(operation)
+
+        errors = play(card.reader.errors(), bus)
+
+        assert errors.records == (sp.ErrorRecord(record),)
+        in_its_bar = range(page + accelerator_telemetry.SIZE)
+        its_ring = range(card.RING, card.RING + RING_SIZE)
+        assert all(at in in_its_bar or at in its_ring for at in reached)
+
+
 class TestWhenARecordSaysHowLongItsCrashDumpIs:
     TOO_LONG = ROOM_SIZE + 1
 
@@ -1267,6 +1328,52 @@ class TestWhatARecordSays:
                     )
                 ),
                 "error 2: MEMORY FATAL, nobody knows where",
+            ),
+            (
+                sp.ErrorRecord(
+                    Event(
+                        2,
+                        SENSOR,
+                        CONTAINED,
+                        where=1,
+                        channel=1,
+                        request=7,
+                        engine=0,
+                        reading=100_000,
+                    ),
+                    limit=100_000,
+                ),
+                "error 2: SENSOR CONTAINED, engines at 100.0 C, its critical "
+                "limit is 100.0 C, hit channel 1, failed request 7 on engine "
+                "0",
+            ),
+            (
+                sp.ErrorRecord(
+                    Event(3, SENSOR, CORRECTED, where=3, reading=75_000)
+                ),
+                "error 3: SENSOR CORRECTED, card at 75.0 W",
+            ),
+            (
+                sp.ErrorRecord(Event(4, SENSOR, CORRECTED, where=2)),
+                "error 4: SENSOR CORRECTED, memory does not answer",
+            ),
+            (
+                sp.ErrorRecord(
+                    Event(5, SENSOR, CORRECTED, where=6, reading=-1_500)
+                ),
+                "error 5: SENSOR CORRECTED, sensor 6 at -1.5",
+            ),
+            (
+                sp.ErrorRecord(
+                    Event(
+                        6,
+                        SENSOR,
+                        CORRECTED,
+                        where=accelerator_event.WHERE_UNKNOWN,
+                        reading=90_000,
+                    )
+                ),
+                "error 6: SENSOR CORRECTED, nobody knows where",
             ),
             (
                 sp.ErrorRecord(a_crash(dump=14528)),

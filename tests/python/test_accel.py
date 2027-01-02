@@ -124,6 +124,21 @@ class TestWhenAUserAsksTheKernelsDriverForItsCardsErrors:
             records=(),
         )
 
+    def test_it_is_told_the_other_counts_of_a_card_with_no_sensors(
+        self, card, tmp_path
+    ):
+        function = tmp_path / "0:0" / "device"
+        for folder in ("errors", "errors_total"):
+            put_counts(function / folder, link_contained=3, without_record=0)
+            for severity in sp.SourceCounts._fields:
+                (function / folder / f"sensor_{severity}").unlink()
+
+        errors = play(card.errors(), nothing_on_the_bus)
+
+        assert errors.counts == sp.ErrorCounts(
+            link=sp.SourceCounts(contained=3)
+        )
+
     def test_it_is_told_so_if_the_card_does_not_report_any(self, card):
         with pytest.raises(sp.NoErrorReports, match="errors=True"):
             play(card.errors(), nothing_on_the_bus)

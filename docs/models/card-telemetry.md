@@ -240,6 +240,7 @@ Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one su
 ```text
 socpuppet_accel 0000:00:04.0: error 1: SENSOR CORRECTED, engines at 91.5 C, its warning limit is 90.0 C
 socpuppet_accel 0000:00:04.0: error 2: SENSOR CONTAINED, engines at 100.0 C, its critical limit is 100.0 C, hit channel 1, failed request 7 on engine 0
+socpuppet_accel 0000:00:04.0: error 3: SENSOR CORRECTED, memory does not answer
 ```
 
 - **Which cards hwmon hears of.** The driver waits until `LOOKS` is not 0, which says that the firmware has looked, and takes each sensor whose `KIND` is the one in [the table](#what-is-measured). It looks for five seconds after it has taken the card over, and again after each reset of its own. On a card with data channels it then enables the control channel too, and with it [the event ring](card-errors.md#the-event-ring), for a card can get hot with nobody using it, and a program that waits for an alarm is to be woken all the same. Firmware that speaks less than `NINTH` never looks, so its card has no files, as a card with no telemetry page has none. *Turned down*: asking the card for its `INTERFACE_VERSION`. It takes a request on the control channel, which is not always the driver's, and the card would have to be enabled for it when nobody uses it.
@@ -268,7 +269,7 @@ except sp.CardTooHot:                                 # an sp.AcceleratorError
     ...                                               # nothing is lost: wait, and run it again
 ```
 
-- **`card.errors()`** has the errors, with a fifth source: `counts.sensor.corrected`. A record prints as the driver's line does.
+- ✅ **`card.errors()`** has the errors, with a fifth source: `counts.sensor.corrected`. A record prints as the driver's line does. The limit in it is the one in force when the record was read, since the record itself has none.
 - **The runtime does the driver's part** where it works the card's registers itself, and sets the limits again after each reset of its own.
 - **Under Linux** `card.telemetry()` reads hwmon's files, so it works for any user. `card.set_warning()` takes root there, and says so.
 - **The runtime does not run a job again by itself** once the card has cooled. How long to wait is the user's to say.

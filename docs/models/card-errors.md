@@ -17,7 +17,7 @@ The hardware's side is built, and 🧵 the runtime reads what a card reports. Th
 
 A card is a computer of its own, and parts of it fail: a bit of its memory flips, the cable to its neighbours is pulled out, its firmware has a bug. The host cannot see any of that. It sees a wrong answer, or a run that failed, or a card that says nothing at all. An **error** here is something that went wrong *inside* the card and that the card itself noticed, and it has three things the host can read:
 
-- a **source**, the part of the card it arose in: `MEMORY`, `LINK`, `ENGINE` or `FIRMWARE`;
+- a **source**, the part of the card it arose in: `MEMORY`, `LINK`, `ENGINE` or `FIRMWARE`, or `SENSOR` on a card with [telemetry](card-telemetry.md);
 - a **severity**, how bad it is;
 - a **count**: how many there have been with that source and that severity since the card was powered on or reset.
 
@@ -189,10 +189,10 @@ How to read it: the first error stopped nobody. The second killed the card, so t
 
 | | What it is |
 |---|---|
-| `counts` | An `sp.ErrorCounts`, as the card's registers have them, since it was powered on or last reset: `counts.memory.corrected`, and so on for `memory`, `link`, `engine` and `firmware`, each with `corrected`, `contained` and `fatal`. `counts.total` is all of them. |
+| `counts` | An `sp.ErrorCounts`, as the card's registers have them, since it was powered on or last reset: `counts.memory.corrected`, and so on for `memory`, `link`, `engine`, `firmware` and `sensor`, each with `corrected`, `contained` and `fatal`. `counts.total` is all of them. |
 | `totals` | The same, with those from before each reset too: the runtime reads the counts just before it resets the card. ⚠️ If somebody else resets the card, what it had since the runtime last looked is not among them. |
 | `events_lost` | How many of `counts` have no record. |
-| `records` | Every record the runtime has read, as `sp.ErrorRecord`s, the oldest first. `event` is what the card wrote, and `missed` how many errors just before it have no record: the gap in the numbers. Printed, one is a line for a log. |
+| `records` | Every record the runtime has read, as `sp.ErrorRecord`s, the oldest first. `event` is what the card wrote, and `missed` how many errors just before it have no record: the gap in the numbers. `limit` is, for a [sensor](card-telemetry.md#past-the-warning-limit) past a limit, where that was. Printed, one is a line for a log. |
 
 Under Linux, [through the card's driver](card-linux-driver.md#the-cards-errors), the counts and the totals are the driver's, and `records` is empty: each record is a line in the kernel's log instead. A card that does not report errors raises `sp.NoErrorReports`.
 

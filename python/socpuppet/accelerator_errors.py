@@ -17,6 +17,11 @@ from typing import NamedTuple
 from socpuppet.accelerator_boot import name_of
 from socpuppet.accelerator_crash_dump import what_crashed
 from socpuppet.accelerator_messages import Event, HostBuffer
+from socpuppet.accelerator_telemetry import (
+    TelemetryPage,
+    what_it_said,
+    with_unit,
+)
 from socpuppet.errors import CardKeepsDying, NoErrorReports
 from socpuppet.ops import Steps, read, read32, wait, write32
 from socpuppet.regs import (
@@ -63,6 +68,9 @@ class ErrorCounts(NamedTuple):
     link: SourceCounts = SourceCounts()
     engine: SourceCounts = SourceCounts()
     firmware: SourceCounts = SourceCounts()
+    #: A sensor past a limit, or one that does not answer, on a card with
+    #: telemetry (docs/models/card-telemetry.md).
+    sensor: SourceCounts = SourceCounts()
 
     @property
     def total(self) -> int:
@@ -87,6 +95,9 @@ class ErrorRecord(NamedTuple):
     #: How many errors just before it have no record: the event ring was full,
     #: or was not there. They are counted all the same.
     missed: int = 0
+    #: Of a sensor past a limit, that limit as it was when the record was
+    #: read, in thousandths as `event.reading` is. None if it is not known.
+    limit: int | None = None
 
     def __str__(self) -> str:
         event = self.event
@@ -97,6 +108,8 @@ class ErrorRecord(NamedTuple):
             + (
                 _crash(event)
                 if has_crashed
+                else _what_a_sensor_did(event, self.limit)
+                if event.source == accelerator_event.SOURCE_SENSOR
                 else _place(event.source, event.where)
             )
         )
@@ -161,6 +174,7 @@ class ErrorReader:
     ) -> None:
         self._registers = registers
         self._ring = ring
+        self._telemetry = TelemetryPage(registers=registers)
         #: Whether there is room for a crash dump, and whether the card has
         #: been given it: since then it is the card's, or has a dump in it.
         self.has_room = has_room
@@ -321,14 +335,26 @@ class ErrorReader:
             dump = yield read(
                 self._ring + RING_SIZE, min(event.dump, ROOM_SIZE)
             )
+        limit = yield from self._limit_crossed(event)
         if self._moves != moves:
             return False
-        self._keep(event)
+        self._keep(event, limit)
         self._move_to((self._head + 1) % _SLOTS)
         if dump:
             self.crash_dumps.append(dump)
             yield from self.give_room()
         return True
+
+    def _limit_crossed(self, event: Event) -> Steps[int | None]:
+        """The limit that a sensor is past, if that is what `event` is of."""
+        if event.reading is None:
+            return None
+        return (
+            yield from self._telemetry.limit(
+                event.where,
+                is_critical=_is_past_the_critical(event),
+            )
+        )
 
     def _move_to(self, head: int) -> None:
         self._head = head
@@ -353,9 +379,9 @@ class ErrorReader:
         control = yield from self._get(accelerator_rings.EVENT_CONTROL)
         return bool(control & accelerator_rings.EVENT_CONTROL_ENABLE)
 
-    def _keep(self, event: Event) -> None:
+    def _keep(self, event: Event, limit: int | None) -> None:
         missed = event.sequence - self._last_read - 1
-        self._records.append(ErrorRecord(event, missed))
+        self._records.append(ErrorRecord(event, missed, limit))
         self._last_read = event.sequence
         self._read += 1
 
@@ -397,6 +423,10 @@ class ErrorReader:
             ):
                 by_severity.append((yield from self._get(at + severity)))
             counts.append(SourceCounts(*by_severity))
+        # There was no room for a fifth source beside the four.
+        counts.append(
+            SourceCounts(*(yield from self._telemetry.error_counts()))
+        )
         self._counts = ErrorCounts(*counts)
 
     def _get(self, register: int) -> Steps[int]:
@@ -563,6 +593,22 @@ def _crash(event: Event) -> str:
         event.crash,
         None if event.where == accelerator_event.WHERE_UNKNOWN else event.where,
     )
+
+
+def _is_past_the_critical(event: Event) -> bool:
+    """Whether a sensor's error is of its critical limit, or of its warning."""
+    return event.severity != accelerator_event.SEVERITY_CORRECTED
+
+
+def _what_a_sensor_did(event: Event, limit: int | None) -> str:
+    """What the record of a sensor's error says of it."""
+    if event.where == accelerator_event.WHERE_UNKNOWN:
+        return _place(event.source, event.where)
+    said = what_it_said(event.where, event.reading)
+    if limit is None:
+        return said
+    which = "critical" if _is_past_the_critical(event) else "warning"
+    return f"{said}, its {which} limit is {with_unit(event.where, limit)}"
 
 
 def _place(source: int, where: int) -> str:

@@ -770,17 +770,26 @@ def _function_of(device: os.stat_result) -> Path:
 
 
 def _counts_in(folder: Path) -> ErrorCounts:
-    """The counts the driver has in `folder`, a file for each."""
+    """The counts the driver has in `folder`, a file for each.
+
+    Those of the sensors are 0 if it has no files for them, as it has none for
+    a card with no telemetry.
+    """
+    sources = [
+        source
+        for source in ErrorCounts._fields
+        if source != "sensor" or (folder / "sensor_corrected").exists()
+    ]
     return ErrorCounts(
-        *(
-            SourceCounts(
+        **{
+            source: SourceCounts(
                 *(
                     _count_in(folder / f"{source}_{severity}")
                     for severity in SourceCounts._fields
                 )
             )
-            for source in ErrorCounts._fields
-        )
+            for source in sources
+        }
     )
 
 
