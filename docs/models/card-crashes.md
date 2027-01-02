@@ -420,7 +420,7 @@ What the user has to do depends on what their program keeps:
 
 **The test this milestone stands on**: two users, each with a workload on one card. spam's crashes at every run and is restarted, a hundred times over. eggs's runs all the while. Every answer of eggs's is right, and each arrives by the simulated time it would have arrived without spam, give or take a bound that is written in the test. It is done twice: once with runs of eggs's that are over at once, and once with runs that wait for a word which the host sets, so that the two really do overlap.
 
-⚠️ That bound is not nought. The two workloads share the firmware's loop and its one [DMA engine](dma-engine.md), so eggs's answer may have to wait for one 4 KiB piece of spam's dump.
+⚠️ That bound is not nought. The two workloads share the firmware's loop and its one [DMA engine](dma-engine.md), so eggs's answer may have to wait for one 4 KiB piece of spam's dump, or for what else the firmware does of a crash in one go. So each firmware has a bound of its own: 100 µs for 🎭 the stand-in, and 400 µs for the Zephyr firmware, whose CPU does ten instructions in a microsecond. Measured, and no promise: eggs's answers came up to 40 µs later with the stand-in, and up to 212 µs later with Zephyr. 💡 That was with the simulation in steps of 2 µs. The tests take steps of 100 µs, which round a time up or down by one.
 
 And beside it:
 

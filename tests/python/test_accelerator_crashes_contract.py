@@ -27,7 +27,6 @@ from crashing_cards import (
     NO_SUCH_OPERATION,
     OK,
     SOON_AFTER,
-    SPAMS_SHARE,
     SpamThatCrashes,
     a_float,
     activated,
@@ -709,7 +708,7 @@ class TestAWorkloadBesideOneThatCrashesAtEveryRun:
         [False, pytest.param(True, marks=pytest.mark.engine_needs(WAIT))],
     )
     def test_has_its_answers_right_and_no_later_than_by_a_bound(
-        self, on_a_card, waits
+        self, on_a_card, spams_share, waits
     ):
         def steps(rig):
             eggs = EggsAtWork(rig)
@@ -732,7 +731,7 @@ class TestAWorkloadBesideOneThatCrashesAtEveryRun:
 
         assert all(each.is_right for each in (*alone, *beside))
         longest = max(each.took for each in beside)
-        assert longest <= max(each.took for each in alone) + SPAMS_SHARE
+        assert longest <= max(each.took for each in alone) + spams_share
         assert spam.dumps == spam.crashes
         if waits:
             # ⚠️ Or the two have not been under way together.

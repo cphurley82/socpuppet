@@ -77,8 +77,12 @@ SOON_AFTER = sp.ms(5)
 A_BEATS_ROUND = sp.ms(200)
 #: How much later than alone another user's answer may come beside a workload
 #: that crashes: it may have to wait for a piece of a dump, and for what else is
-#: done of a crash in one go.
+#: done of a crash in one go. 💡 Each firmware has its own, since one is a script
+#: and the other runs on a CPU that does ten instructions in a microsecond. What
+#: was measured is in docs/models/card-crashes.md, and the bound is about twice
+#: that.
 SPAMS_SHARE = sp.us(100)
+SPAMS_SHARE_ON_A_CPU = sp.us(400)
 #: The most simulated time a test takes.
 PATIENCE = sp.s(3)
 #: Operations that have their engine fail, by how. Either kind of engine has

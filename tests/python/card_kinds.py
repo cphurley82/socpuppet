@@ -18,6 +18,8 @@ STAND_IN_FROM_HOST = "the stand-in, booted by its host"
 ZEPHYR = "Zephyr"
 ZEPHYR_FROM_HOST = "Zephyr, booted by its host"
 CARD_KINDS = (STAND_IN, STAND_IN_FROM_HOST, ZEPHYR, ZEPHYR_FROM_HOST)
+#: Those whose firmware runs on the card's own CPU.
+KINDS_WITH_A_CPU = (ZEPHYR, ZEPHYR_FROM_HOST)
 #: Those whose firmware contains a crash (docs/models/card-crashes.md).
 KINDS_THAT_CONTAIN_A_CRASH = CARD_KINDS
 #: 🚧 And those whose firmware looks at the card's sensors

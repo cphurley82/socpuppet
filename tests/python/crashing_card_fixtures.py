@@ -9,7 +9,11 @@ from typing import NamedTuple
 import pytest
 
 import card_kinds
-from crashing_cards import a_card_of
+from crashing_cards import (
+    SPAMS_SHARE,
+    SPAMS_SHARE_ON_A_CPU,
+    a_card_of,
+)
 from tensor_engine_fixtures import (
     skip_unless_it_has_what_is_needed,
     skip_unless_it_is_here,
@@ -45,10 +49,25 @@ CRASHING_CARDS = [
 
 
 @pytest.fixture(params=CRASHING_CARDS, ids=lambda card: card.name)
-def on_a_card(request, firmware):
+def crashing_card(request):
+    """The kind of card that the test runs on."""
+    return request.param
+
+
+@pytest.fixture
+def spams_share(crashing_card):
+    """How much later another user's answer may come, beside a workload that
+    crashes."""
+    if crashing_card.kind in card_kinds.KINDS_WITH_A_CPU:
+        return SPAMS_SHARE_ON_A_CPU
+    return SPAMS_SHARE
+
+
+@pytest.fixture
+def on_a_card(request, crashing_card, firmware):
     """Runs `steps(rig)` as the host of a card (`a_card_of`). One whose
     engines lack what the test is marked to need is skipped, with why."""
-    kind, engine = request.param
+    kind, engine = crashing_card
     skip_unless_it_is_here(engine)
     skip_unless_it_has_what_is_needed(request, engine)
     return a_card_of(kind, firmware, engine)
