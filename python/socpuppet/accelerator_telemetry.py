@@ -8,15 +8,21 @@ how a driver that works the card's registers comes by it.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+import math
+from typing import Literal, NamedTuple
 
 from socpuppet.errors import NoTelemetry
-from socpuppet.ops import Steps, read32
+from socpuppet.ops import Steps, read32, write32
 from socpuppet.regs import (
     accelerator_identity,
     accelerator_rings,
     accelerator_telemetry,
 )
+
+#: A card's sensors by their names in a `CardTelemetry`.
+type Sensor = Literal["board", "engines", "memory", "power"]
+#: The lowest that a card has a warning limit: a degree, or a watt.
+_LOWEST_WARNING = 1.0
 
 
 class CardTemperature(NamedTuple):
@@ -100,6 +106,8 @@ _SENSORS = (
     _Measured("memory", "memory", "C"),
     _Measured("power", "card", "W", accelerator_telemetry.SENSOR_KIND_POWER),
 )
+#: The number of each, by its name.
+_NUMBERS = {sensor.name: number for number, sensor in enumerate(_SENSORS)}
 
 
 class TelemetryPage:
@@ -113,6 +121,9 @@ class TelemetryPage:
         #: Where the page is, or 0 if there is none, once that is known. It is
         #: the same for as long as there is the card.
         self._at: int | None = None
+        #: The warning limit that this host wants of each sensor, in
+        #: thousandths, by the sensor's number, for those it wants one of.
+        self._wanted: dict[int, int] = {}
 
     def read(self) -> Steps[CardTelemetry]:
         """What the sensors say. Raises NoTelemetry if none say anything."""
@@ -130,6 +141,74 @@ class TelemetryPage:
             _temperature(memory),
             _power(power),
             looks,
+        )
+
+    def ask_for_warning(self, sensor: Sensor, limit: float) -> Steps[None]:
+        """Ask for a warning limit, or the nearest to it that makes sense.
+
+        `warning_wanted` is which that is, and `insist_on_warning` says when it
+        is in force.
+        """
+        if sensor not in _NUMBERS:
+            raise ValueError(
+                f"A card has no sensor {sensor!r} to set a limit of. It has "
+                f"these: {', '.join(_NUMBERS)}."
+            )
+        if math.isnan(limit):
+            raise ValueError(f"The limit for {sensor} is not a number.")
+        yield from self._refuse_if_nobody_looks()
+        number = _NUMBERS[sensor]
+        highest = yield from self._get_of(
+            number, accelerator_telemetry.SENSOR_WARNING_HIGHEST
+        )
+        if not highest:
+            # The card was reset since that look at its page.
+            raise _nobody_looks()
+        nearest = min(max(limit, _LOWEST_WARNING), highest / 1000)
+        self._wanted[number] = round(nearest * 1000)
+        yield from self._ask_for(number)
+
+    def warning_wanted(self, sensor: Sensor) -> float:
+        """The warning limit that this host last asked for of `sensor`."""
+        return self._wanted[_NUMBERS[sensor]] / 1000
+
+    def insist_on_warning(self, sensor: Sensor) -> Steps[bool]:
+        """Whether the limit last asked for of `sensor` is in force by now.
+
+        It is asked for once more if the page has another: steps that were put
+        aside as they asked may have written theirs since.
+        """
+        number = _NUMBERS[sensor]
+        asked = yield from self._get_of(
+            number, accelerator_telemetry.SENSOR_WARNING_ASKED
+        )
+        if asked != self._wanted[number]:
+            yield from self._ask_for(number)
+            return False
+        in_force = yield from self._get_of(
+            number, accelerator_telemetry.SENSOR_WARNING
+        )
+        return in_force == self._wanted[number]
+
+    def ask_for_every_warning(self) -> Steps[None]:
+        """Ask again for what this host wants, of a card about to be enabled.
+
+        A reset has wiped that. And of a sensor that it wants nothing of, ask
+        for the card's own: a host before this one may have left its limit.
+        """
+        if (yield from self._is_there()):
+            for number in range(len(_SENSORS)):
+                yield from self._ask_for(number)
+
+    def _ask_for(self, number: int) -> Steps[None]:
+        """Write the limit wanted of sensor `number`, or 0: the card's own."""
+        assert self._at, "Nobody has asked whether there is a page."
+        yield write32(
+            self._at
+            + accelerator_telemetry.SENSOR
+            + number * accelerator_telemetry.SENSOR_STRIDE
+            + accelerator_telemetry.SENSOR_WARNING_ASKED,
+            self._wanted.get(number, 0),
         )
 
     def _refuse_if_nobody_looks(self) -> Steps[None]:

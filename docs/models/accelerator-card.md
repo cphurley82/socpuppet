@@ -780,7 +780,7 @@ A card described with `errors=True, telemetry=True` has 🎭 **sensors**, stand-
 
 🚧 Only 🎭 the stand-in for the firmware does this so far: `firmware=scripted_firmware().script`. The Zephyr firmware does not look at the sensors yet.
 
-🧵 `card.telemetry()` gives a host what the sensors say, in degrees and watts, [where the runtime works the card's registers itself](card-telemetry.md#-from-python).
+🧵 `card.telemetry()` gives a host what the sensors say, in degrees and watts, and `card.set_warning("engines", 80.0)` moves a warning limit, [where the runtime works the card's registers itself](card-telemetry.md#-from-python).
 
 ## Test it
 

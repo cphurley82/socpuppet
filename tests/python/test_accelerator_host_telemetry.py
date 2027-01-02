@@ -18,10 +18,13 @@ from card_kinds import (
     STAND_IN,
     programs_of,
 )
-from crashing_cards import OPERATIONS_THAT_FAIL_TOO, PATIENCE
+from crashing_cards import LONG_ENOUGH, OPERATIONS_THAT_FAIL_TOO, PATIENCE
 from old_card import firmware_that_speaks
-from scripts import play
-from socpuppet.accelerator_host import reset_through_its_register
+from scripts import going_on, play, with_a_say
+from socpuppet.accelerator_host import (
+    PcieCardDriver,
+    reset_through_its_register,
+)
 from socpuppet.accelerator_telemetry import TelemetryPage
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -41,6 +44,9 @@ pytestmark = pytest.mark.platform
 EIGHTH = accelerator_identity.INTERFACE_VERSION_EIGHTH
 NINTH = accelerator_identity.INTERFACE_VERSION_NINTH
 VALID = accelerator_telemetry.SENSOR_STATE_VALID
+#: An address in the card's memory that its firmware keeps its own notes at.
+#: Gone wrong, it is the card's death.
+THE_FIRMWARES = 0x100
 #: How many looks a sensor has missed when it has a fault.
 MISSES_OF_A_FAULT = 3
 #: The number of the engines' sensor.
@@ -55,32 +61,40 @@ class Rig(NamedTuple):
     """What the steps of a test have to work with: a card that is up."""
 
     card: sp.Card
-    #: 🧵 The card's sensors, and its page as a test reads it.
-    sensors: object
+    #: 🧵 The card as it is placed on its board, and its telemetry page as a
+    #: test reads it.
+    placed: object
     page: TelemetryHost
+    #: What its host boots it with, if it does.
+    images: object
+
+    @property
+    def sensors(self):
+        """🧵 The card's sensors."""
+        return self.placed.sensors
 
 
 @pytest.fixture(params=KINDS_THAT_LOOK_AT_THEIR_SENSORS)
 def on_a_card(request, firmware):
     """Runs `steps(rig)` as the host of a card with sensors, which has looked
     at them once, and returns what they return. Without `telemetry` it has
-    none. Its CPU plays `played_by`, if given."""
+    none. Its CPU plays `played_by`, if given, and `say` has a say in what the
+    host is told (`scripts.with_a_say`)."""
     # Some of the tests reset the card.
     programs = programs_of(request.param, firmware, from_rom=True)
     images = programs.images()
 
-    def run(steps, *, telemetry=True, played_by=None):
+    def run(steps, *, telemetry=True, played_by=None, say=None):
         returned = []
 
         def host():
             card = yield from bring_up_the_card(images=images)
             page = TelemetryHost(registers=card_registers(0))
-            returned.append(
-                (yield from steps(Rig(card, board.card.sensors, page)))
-            )
+            rig = Rig(card, board.card, page, images)
+            returned.append((yield from steps(rig)))
 
         board = accelerator(
-            host=host,
+            host=host if say is None else with_a_say(host, say),
             firmware=played_by or programs.script,
             boot=programs.boot,
             channels=2,
@@ -230,7 +244,202 @@ class TestWhatTheSensorsSay:
             play(TelemetryPage(registers=0).read(), bus)
 
 
+class TestAWarningLimitThatTheHostSets:
+    @pytest.mark.parametrize(
+        ("sensor", "wanted", "in_force"),
+        [
+            ("engines", 80.0, 80.0),
+            ("engines", 80.25, 80.25),
+            ("engines", 95.1, 95.0),
+            ("engines", float("inf"), 95.0),
+            ("engines", 0, 1.0),
+            ("engines", -40.0, 1.0),
+            ("board", 50.0, 50.0),
+            ("memory", 50.0, 50.0),
+            ("power", 120.0, 100.0),
+            ("power", 0.5, 1.0),
+        ],
+    )
+    def test_is_in_force_by_the_time_the_host_hears_what_it_got(
+        self, on_a_card, sensor, wanted, in_force
+    ):
+        def steps(rig):
+            got = yield from rig.card.set_warning(sensor, wanted)
+            return got, (yield from rig.card.telemetry())
+
+        got, said = on_a_card(steps)
+
+        assert got == in_force
+        assert getattr(said, sensor).warning == in_force
+
+    def test_leaves_the_others_alone(self, on_a_card):
+        def steps(rig):
+            before = yield from rig.card.telemetry()
+            yield from rig.card.set_warning("engines", 80.0)
+            return before, (yield from rig.card.telemetry())
+
+        before, after = on_a_card(steps)
+
+        for sensor in ("board", "memory", "power"):
+            assert getattr(after, sensor).warning == (
+                getattr(before, sensor).warning
+            )
+
+    @pytest.mark.parametrize(
+        "going_down",
+        [
+            pytest.param(lambda rig: rig.card.reset(), id="reset"),
+            pytest.param(
+                lambda rig: reset_through_its_register(card_registers(0)),
+                id="reset by somebody else",
+            ),
+            pytest.param(lambda rig: dying(rig), id="died"),
+        ],
+    )
+    def test_is_in_force_again_once_the_card_is_back(
+        self, on_a_card, going_down
+    ):
+        def steps(rig):
+            yield from rig.card.set_warning("engines", 80.0)
+            yield from rig.card.set_warning("power", 50.0)
+            yield from going_down(rig)
+            # Its next use brings it back.
+            yield from rig.card.identify()
+            said = yield from rig.card.telemetry()
+            return said, rig.card.life
+
+        said, life = on_a_card(steps)
+
+        assert life == 1
+        assert (said.engines.warning, said.power.warning) == (80.0, 50.0)
+        assert said.memory.warning == 85.0
+
+    def test_can_be_set_just_after_somebody_else_has_reset_the_card(
+        self, on_a_card
+    ):
+        def steps(rig):
+            yield from reset_through_its_register(card_registers(0))
+            return (yield from rig.card.set_warning("engines", 80.0))
+
+        assert on_a_card(steps) == 80.0
+
+    def test_is_in_force_before_the_card_can_be_given_a_run(self, on_a_card):
+        page = TelemetryHost(registers=card_registers(0))
+        seen = []
+
+        def look_as_it_is_ready(operation, answer):
+            if (
+                operation
+                == sp.read32(card_registers(0) + accelerator_rings.STATUS)
+                and answer & accelerator_rings.STATUS_READY
+            ):
+                seen.append((yield from page.sensor(ENGINES)).warning)
+            return answer
+
+        def steps(rig):
+            yield from rig.card.set_warning("engines", 80.0)
+            seen.clear()
+            yield from rig.card.reset()
+
+        on_a_card(steps, say=look_as_it_is_ready)
+
+        assert set(seen) == {80_000}
+
+    def test_of_a_host_that_has_gone_is_not_the_next_ones(self, on_a_card):
+        def steps(rig):
+            yield from rig.card.set_warning("engines", 80.0)
+            yield from rig.card.close()
+            card = yield from bring_up_the_card(images=rig.images)
+            return (yield from card.telemetry()).engines.warning
+
+        assert on_a_card(steps) == 90.0
+
+    @pytest.mark.parametrize("has_asked", [False, True])
+    def test_is_the_last_that_was_asked_for_if_two_ask_at_once(
+        self, on_a_card, has_asked
+    ):
+        """💡 The steps of two users of the runtime, of which one is put aside
+        as it asks the card, or once it has asked."""
+
+        def steps(rig):
+            first = rig.card.set_warning("engines", 80.0)
+            operation = yield from put_aside_at_a_write(first)
+            if has_asked:
+                operation = first.send((yield operation))
+            last = yield from rig.card.set_warning("engines", 60.0)
+            got = yield from going_on(first, operation)
+            said = yield from rig.card.telemetry()
+            return got, last, said.engines.warning
+
+        assert on_a_card(steps) == (60.0, 60.0, 60.0)
+
+    def test_is_what_it_was_if_the_card_is_reset_before_it_is_asked(
+        self, on_a_card
+    ):
+        """💡 The steps are put aside just before they read how high the limit
+        may be, and that is 0 on a page that a reset has cleared."""
+
+        def steps(rig):
+            yield from rig.card.set_warning("engines", 80.0)
+            setting = rig.card.set_warning("engines", 60.0)
+            operation = next(setting)
+            while not reads_the_highest_warning(operation):
+                operation = setting.send((yield operation))
+            yield from reset_through_its_register(card_registers(0))
+            with pytest.raises(sp.NoTelemetry, match="reset"):
+                yield from going_on(setting, operation)
+            yield from rig.card.identify()
+            return (yield from rig.card.telemetry()).engines.warning
+
+        assert on_a_card(steps) == 80.0
+
+    def test_is_refused_for_a_sensor_that_no_card_has(self, on_a_card):
+        def steps(rig):
+            with pytest.raises(ValueError, match="board, engines, memory"):
+                yield from rig.card.set_warning("spam", 80.0)
+
+        on_a_card(steps)
+
+    def test_is_refused_if_it_is_no_number(self, on_a_card):
+        def steps(rig):
+            with pytest.raises(ValueError, match="not a number"):
+                yield from rig.card.set_warning("engines", float("nan"))
+
+        on_a_card(steps)
+
+    def test_that_the_card_does_not_take_is_an_error(self):
+        registers = the_page_of_a_card()
+
+        with pytest.raises(
+            TimeoutError, match="did not take a warning limit for board"
+        ):
+            play(
+                a_driver().set_warning("board", 50.0),
+                a_bus_of(registers),
+            )
+
+    def test_is_given_up_if_the_card_is_reset_meanwhile(self, on_a_card):
+        def steps(rig):
+            setting = rig.card.set_warning("engines", 80.0)
+            operation = yield from put_aside_at_a_write(setting)
+            yield from reset_through_its_register(card_registers(0))
+            with pytest.raises(sp.CardWasReset):
+                yield from going_on(setting, operation)
+            # It is what the runtime wants all the same.
+            yield from rig.card.identify()
+            return (yield from rig.card.telemetry()).engines.warning
+
+        assert on_a_card(steps) == 80.0
+
+
 class TestACardWithNoTelemetry:
+    def test_has_no_limits_to_set(self, on_a_card):
+        def steps(rig):
+            with pytest.raises(sp.NoTelemetry, match="telemetry=True"):
+                yield from rig.card.set_warning("engines", 80.0)
+
+        on_a_card(steps, telemetry=False)
+
     def test_says_how_to_have_some(self, on_a_card):
         def steps(rig):
             with pytest.raises(sp.NoTelemetry, match="telemetry=True"):
@@ -361,5 +570,54 @@ def the_page_of_a_card():
         for register, value in (
             (accelerator_telemetry.SENSOR_KIND, kind),
             (accelerator_telemetry.SENSOR_WARNING, 70_000),
+            (accelerator_telemetry.SENSOR_WARNING_HIGHEST, 80_000),
         )
     }
+
+
+def dying(rig):
+    """Have the card's memory go wrong where its firmware keeps its notes."""
+    rig.placed.memory_errors.inject(THE_FIRMWARES, corrected=False)
+    yield sp.wait(LONG_ENOUGH)
+
+
+def put_aside_at_a_write(steps):
+    """Do `steps` up to their first write of a register. Returns that, which is
+    not done."""
+    operation = next(steps)
+    while operation.kind != "write32":
+        operation = steps.send((yield operation))
+    return operation
+
+
+def reads_the_highest_warning(operation):
+    """Whether `operation` reads how high the engines' limit can be set."""
+    return operation.kind == "read32" and operation.operands[0] % PAGE == (
+        accelerator_telemetry.SENSOR
+        + ENGINES * accelerator_telemetry.SENSOR_STRIDE
+        + accelerator_telemetry.SENSOR_WARNING_HIGHEST
+    )
+
+
+def a_driver():
+    """The runtime's driver for a card whose registers are at 0."""
+    return PcieCardDriver(
+        registers=0,
+        memory=0x8000_0000,
+        memory_size=0x1_0000,
+        interrupt=sp.MsiHost(receiver=0x0200_0000).wait,
+    )
+
+
+def a_bus_of(registers):
+    """Registers that hold what is written there, and do nothing else."""
+
+    def bus(operation):
+        if operation.kind == "write32":
+            at, value = operation.operands
+            registers[at] = value
+        if operation.kind == "read32":
+            return registers.get(operation.operands[0], 0)
+        return None
+
+    return bus

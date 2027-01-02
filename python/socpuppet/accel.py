@@ -51,7 +51,7 @@ from socpuppet.accelerator_errors import (
 )
 from socpuppet.accelerator_host import Card, refusal_of
 from socpuppet.accelerator_messages import HostBuffer, Request, Response
-from socpuppet.accelerator_telemetry import CardTelemetry
+from socpuppet.accelerator_telemetry import CardTelemetry, Sensor
 from socpuppet.errors import (
     AcceleratorError,
     CardBootError,
@@ -633,12 +633,12 @@ class AccelCardDriver(_CardFile):
     def telemetry(self) -> Steps[CardTelemetry]:
         """Nothing yet: raises NoTelemetry. hwmon's files have it."""
         yield from ()
-        raise NoTelemetry(
-            "Linux has how hot the card is in hwmon's files, beneath "
-            "/sys/class/accel/accel0/device/hwmon for the first card, and "
-            "socpuppet.accel does not read them yet. "
-            "docs/models/card-linux-driver.md says what each file is."
-        )
+        raise _no_telemetry_yet()
+
+    def set_warning(self, sensor: Sensor, limit: float) -> Steps[float]:
+        """Nothing yet: raises NoTelemetry. hwmon's files have it."""
+        yield from ()
+        raise _no_telemetry_yet()
 
     @property
     def crash_dumps(self) -> tuple[bytes, ...]:
@@ -773,6 +773,15 @@ def assign_id(path: str | os.PathLike[str], accelerator_id: int) -> None:
         ) from error
     finally:
         os.close(opened)
+
+
+def _no_telemetry_yet() -> NoTelemetry:
+    return NoTelemetry(
+        "Linux has how hot the card is, and its limits, in hwmon's files, "
+        "beneath /sys/class/accel/accel0/device/hwmon for the first card, and "
+        "socpuppet.accel does not use them yet. "
+        "docs/models/card-linux-driver.md says what each file is."
+    )
 
 
 def _function_of(device: os.stat_result) -> Path:

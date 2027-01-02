@@ -42,7 +42,11 @@ from socpuppet.accelerator_messages import (
     Response,
 )
 from socpuppet.accelerator_program import exports_memory, uses_the_link
-from socpuppet.accelerator_telemetry import CardTelemetry, TelemetryPage
+from socpuppet.accelerator_telemetry import (
+    CardTelemetry,
+    Sensor,
+    TelemetryPage,
+)
 from socpuppet.arena import Arena
 from socpuppet.errors import (
     AcceleratorError,
@@ -213,6 +217,15 @@ class CardDriver(UserDriver, Protocol):
 
         Raises NoTelemetry if they say nothing, or if this driver does not
         read them.
+        """
+        ...
+
+    def set_warning(self, sensor: Sensor, limit: float) -> Steps[float]:
+        """Have the card warn at `limit`, and return what it made of that.
+
+        It is what this driver sets again whenever the card has been reset.
+        Raises NoTelemetry if the card has no such limits, or if this driver
+        does not set them.
         """
         ...
 
@@ -929,6 +942,29 @@ class Card(CardUser):
         one behind a driver that does not read it.
         """
         return (yield from self._driver.telemetry())
+
+    def set_warning(self, sensor: Sensor, limit: float) -> Steps[float]:
+        """Have the card say so when a sensor reaches `limit`.
+
+        `sensor` is "board", "engines", "memory" or "power", and `limit` is in
+        degrees Celsius, or in watts. Returns the limit that is in force now:
+        one that makes no sense becomes the nearest that does, from 1 up to
+        the sensor's `highest_warning`. A reading that is past it already is an
+        error at once, as it is when the sensor reaches it later
+        (docs/models/card-telemetry.md).
+
+        💡 A reset of the card forgets its limits, and the runtime then sets
+        this one again, before the card does anything else. It does so for as
+        long as the runtime has the card.
+
+        As for a request, a card that was reset by someone else is recovered
+        first. Raises NoTelemetry as `telemetry` does, CardWasReset if the card
+        is reset meanwhile, and TimeoutError if its firmware does not take the
+        limit. After either of those two it is what the runtime sets the next
+        time it brings the card up.
+        """
+        yield from self.recover()
+        return (yield from self._driver.set_warning(sensor, limit))
 
     @property
     def crash_dumps(self) -> tuple[bytes, ...]:
@@ -2026,6 +2062,10 @@ class PcieCardDriver(_PcieRings):
                 free=self.free,
                 interrupt=self._interrupt,
             ).run()
+        if self._health.is_known:
+            # A card with telemetry reports its errors too. 💡 Before it is
+            # enabled, so that it has no run by the time it has its limits.
+            yield from self._telemetry.ask_for_every_warning()
         # 💡 A host before this one may have gone without a word, killed say,
         # and left the card enabled. Its rings are then somewhere else, and
         # enabling a card that is enabled does nothing. Disabled first, the
@@ -2202,6 +2242,26 @@ class PcieCardDriver(_PcieRings):
     def telemetry(self) -> Steps[CardTelemetry]:
         """What the card's sensors say."""
         return (yield from self._telemetry.read())
+
+    def set_warning(self, sensor: Sensor, limit: float) -> Steps[float]:
+        """Have the card warn at `limit`, and return what it made of that."""
+
+        def is_in_force() -> Steps[bool]:
+            yield from self._refuse_if_down()
+            return (yield from self._telemetry.insist_on_warning(sensor))
+
+        yield from self._telemetry.ask_for_warning(sensor, limit)
+        was_taken = yield from self._look_until(
+            is_in_force, longest=_LONGEST_LOOK
+        )
+        if not was_taken:
+            raise TimeoutError(
+                "The accelerator card did not take a warning limit for "
+                f"{sensor} within {_READY_TIMEOUT // ms(1)} ms. Is its "
+                "firmware running?"
+            )
+        # Other steps may have asked for another meanwhile.
+        return self._telemetry.warning_wanted(sensor)
 
     def _read_the_images(self, images: ImageSource) -> CardImages:
         """What to boot the card with, read now if `images` is a function.

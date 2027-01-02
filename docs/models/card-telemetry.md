@@ -249,7 +249,7 @@ socpuppet_accel 0000:00:04.0: error 3: SENSOR CORRECTED, memory does not answer
 
 ## 🧵 From Python
 
-✅ `card.telemetry()` is built. 🚧 The rest is a sketch, of names that do not exist yet:
+✅ `card.telemetry()` and `card.set_warning()` are built. 🚧 The rest is a sketch, of names that do not exist yet:
 
 ```text
 board = accelerator(host=host, firmware=..., errors=True, telemetry=True)
@@ -273,8 +273,9 @@ except sp.CardTooHot:                                 # an sp.AcceleratorError
 - ✅ **`card.telemetry()`** is for whoever has the card, and no channel has it. It reads registers and sends the card nothing, so a card that is too busy to answer says how hot it is all the same. `now.board`, `now.engines` and `now.memory` are each an `sp.CardTemperature` and `now.power` is an `sp.CardPower`, with every number in degrees or watts; `now.looks` is how many looks the card has had. Whether a reading is past a limit is the card's word, which the hysteresis is part of.
 - **`sp.NoTelemetry`** says why there is nothing to read: the card has no sensors, its firmware is from before there was telemetry, it was reset and nobody has brought it up yet, or it is behind Linux's driver, whose files the runtime does not read yet. 💡 Where there is no reading, the page has a 0. The runtime looks at `STATE` both before and after it reads one, so that neither a reset nor the card's first look in between makes that 0 a temperature.
 - ✅ **`card.errors()`** has the errors, with a fifth source: `counts.sensor.corrected`. A record prints as the driver's line does. The limit in it is the one in force when the record was read, since the record itself has none.
-- **The runtime does the driver's part** where it works the card's registers itself, and sets the limits again after each reset of its own.
-- 🚧 **Under Linux** `card.telemetry()` will read [hwmon's files](#what-the-kernels-driver-has-to-do), so that it works for any user. Until it does, it raises `sp.NoTelemetry`. `card.set_warning()` takes root there, and says so.
+- ✅ **`card.set_warning(sensor, limit)`** returns once the limit is in force. A limit that makes no sense becomes the nearest one that does, and that is what it returns. To have the card's own back, ask for what `telemetry()` said before.
+- ✅ **The runtime does the driver's part** where it works the card's registers itself. Whoever reset the card, and whatever it died of, the runtime writes the limits again before it enables it, so no run starts without them. It writes one for every sensor: of one that it was not asked to change it asks for the card's own, since a program that was there before and was killed may have left a limit behind. They last as long as the program has the card.
+- 🚧 **Under Linux** `card.telemetry()` will read [hwmon's files](#what-the-kernels-driver-has-to-do), so that it works for any user, and `card.set_warning()` will write them, which takes root. Until then each raises `sp.NoTelemetry`.
 - **The runtime does not run a job again by itself** once the card has cooled. How long to wait is the user's to say.
 
 ## What it leaves out
