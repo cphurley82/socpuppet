@@ -581,7 +581,21 @@ def my_script(cards, fabric, ids):
 
 With `channels=2` each chip has two data channels, one for each of [two users of it](blade.md#two-users-of-one-card), and a script can open them: `tests/python/test_grid.py` has one user try every pair of chips while another has the last chip run a program of its own. With `engines=2` as well, neither waits for the other ([how, on the blade](blade.md#an-engine-for-each-of-them)): in the same file one user's model is split across the chips, and while a run of it waits on every chip but the first, another has the last chip answer the whole prompt.
 
-What crossed each link is said after it, and then `done`, whatever the script does. `socpuppet.boards.grid_model` is one of these.
+**A chip that goes wrong.** With `errors=True` each chip [reports its errors](models/card-errors.md) to the head node, and saves a [crash dump](models/card-crashes.md) of a workload that crashes. With `telemetry=True` besides, each has [sensors](models/card-telemetry.md), and says how hot it is. 🧵 `grid` returns the chips themselves, by number, for Python to do to them what no host can, and [the blade](blade.md#run-it) does the same with its cards:
+
+```python
+def a_hot_grid(board, **arguments):
+    def script(cards, fabric, ids):
+        placed[1].sensors.engines.celsius = 91.5
+        yield sp.wait(sp.ms(300))        # the chip looks ten times a second
+        print((yield from cards[1].telemetry()).engines)
+
+    placed = grid(board, script=script, errors=True, telemetry=True, **arguments)
+```
+
+⚠️ A chip is among them once it is placed, and only in the process it is placed in: so run such a board on one core (`cores=1`).
+
+What crossed each link is said after the script, and then `done`, whatever the script does. `socpuppet.boards.grid_model` is one of these.
 
 ## How long it takes
 

@@ -18,12 +18,29 @@ Each run's wall time goes into the test report (`report`): no test asserts
 on one. All are free-running.
 """
 
+import re
 import struct
 import time
 
 import pytest
 
 import socpuppet as sp
+from a_card_in_trouble import (
+    COOL,
+    RAN_WELL,
+    UNLUCKY,
+    WARM,
+    the_cards_of,
+    what_each_card_says,
+    with_a_crash,
+    with_a_warm_card,
+    with_an_error,
+)
+from card_kinds import (
+    CARD_KINDS,
+    KINDS_THAT_CONTAIN_A_CRASH,
+    KINDS_THAT_LOOK_AT_THEIR_SENSORS,
+)
 from card_programs import FLOAT, adding
 from card_with_a_cpu import boots_from_its_host
 from fake_card import ADriverThatSaysWhatItIsAsked, AReadyFabric
@@ -52,6 +69,8 @@ from socpuppet.workloads import Group, Instances, answer_around
 
 #: The chips' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
+#: How many chips a grid of 2 by 2 has.
+CHIPS = 4
 #: How long a run may take, of the head node's simulated time, before it is
 #: called stuck. An 8 by 8 grid with a process for each SoC takes two of
 #: these seconds here, since the head node's clock runs on while it waits
@@ -226,6 +245,52 @@ class TestAGridWhoseChipsHaveAnEngineForEachOfTwoUsers:
         ]
 
 
+@pytest.mark.platform
+class TestAGridOneOfWhoseCardsIsInTrouble:
+    @pytest.mark.parametrize("cores", [1, 5])
+    @pytest.mark.parametrize("kind", CARD_KINDS)
+    def test_an_error_is_in_the_errors_of_that_card_alone(
+        self, the_grid, firmware, kind, cores
+    ):
+        said = the_grid(
+            2,
+            2,
+            cores=cores,
+            board=grid_with_an_error,
+            **the_cards_of(kind, firmware),
+        )
+
+        errors = what_each_card_says(said, CHIPS)
+        assert "ENGINE CONTAINED" in errors.pop(UNLUCKY)
+        assert errors == ["no errors"] * len(errors)
+
+    @pytest.mark.parametrize("kind", KINDS_THAT_CONTAIN_A_CRASH)
+    def test_a_crash_leaves_its_dump_with_that_card_alone(
+        self, the_grid, firmware, kind
+    ):
+        said = the_grid(
+            2, 2, board=grid_with_a_crash, **the_cards_of(kind, firmware)
+        )
+
+        ended = what_each_card_says(said, CHIPS)
+        assert re.fullmatch(
+            r"crashed, dumps of runs \[\d+\]", ended.pop(UNLUCKY)
+        )
+        assert ended == [RAN_WELL] * len(ended)
+
+    @pytest.mark.parametrize("kind", KINDS_THAT_LOOK_AT_THEIR_SENSORS)
+    def test_each_card_says_how_warm_it_is_itself(
+        self, the_grid, firmware, kind
+    ):
+        said = the_grid(
+            2, 2, board=grid_with_a_warm_card, **the_cards_of(kind, firmware)
+        )
+
+        warm = [str(COOL)] * CHIPS
+        warm[UNLUCKY] = str(WARM)
+        assert what_each_card_says(said, CHIPS) == warm
+
+
 class TestWhenAHeadNodeLoadsWhatLetsEveryChipReachEveryOther:
     def test_each_of_the_two_programs_is_sent_to_every_chip_before_any_is_waited_for(
         self,
@@ -290,6 +355,21 @@ class TestAGridOfASizeThereIsNoRoomFor:
 def grid_loading_too_soon(board, **arguments):
     """A grid whose head node runs `loading_too_soon_and_then_in_time`."""
     grid(board, script=loading_too_soon_and_then_in_time, **arguments)
+
+
+def grid_with_an_error(board, **arguments):
+    """A grid `with_an_error` on one of its cards."""
+    with_an_error(grid, board, **arguments)
+
+
+def grid_with_a_crash(board, **arguments):
+    """A grid `with_a_crash` on one of its cards."""
+    with_a_crash(grid, board, **arguments)
+
+
+def grid_with_a_warm_card(board, **arguments):
+    """A grid `with_a_warm_card` on one of its cards."""
+    with_a_warm_card(grid, board, **arguments)
 
 
 def grid_of_two_users(board, **arguments):

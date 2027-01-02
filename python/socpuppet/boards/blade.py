@@ -55,12 +55,15 @@ The host says what it does on its console, "host", a line each:
 - `sent card...`: what each card sent across the scale-up link, as the
   switch counted it: writes, atomics, reads and bytes.
 - `done`, once it has finished, whatever came of it.
+
+Given a `script` (`HostScript`) it does that in place of all this, and says
+`sent ...` and `done` after whatever the script says.
 """
 
 from __future__ import annotations
 
 import functools
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from socpuppet import transformer
 from socpuppet.accelerator_host import Card
@@ -81,6 +84,7 @@ from socpuppet.boards.accelerator import (
 from socpuppet.boards.accelerator_card import CardPrograms, card_name
 from socpuppet.boards.drive import endpoint_ports, pcie_link, root_complex_ports
 from socpuppet.boards.scale_up import (
+    PlacedCards,
     add_card_soc,
     add_scale_up_switch_behind_an_endpoint,
     switch_link,
@@ -92,8 +96,13 @@ from socpuppet.collectives import (
     deactivate_together,
     load_together,
 )
+from socpuppet.components import Script
 from socpuppet.errors import AcceleratorError, FabricNotReady, NoEngine
-from socpuppet.fabric_manager import FabricManager, hold_port_down
+from socpuppet.fabric_manager import (
+    FabricManager,
+    FabricRegisters,
+    hold_port_down,
+)
 from socpuppet.ops import Steps, read32
 from socpuppet.placement import Board, Soc
 from socpuppet.platform import Platform
@@ -111,11 +120,18 @@ SWITCH_DEVICE = CARDS
 #: The card a second user has a channel of, on a blade whose cards have them.
 SHARED = 2
 
+#: What the host does, in place of what the blade has it do: steps, given the
+#: cards by rank, opened, the switch's fabric manager, which has not brought
+#: the fabric up yet, and the accelerator IDs for it to give the cards.
+type HostScript = Callable[
+    [Sequence[Card], FabricManager, Sequence[int]], Steps[None]
+]
+
 
 def blade(
     board: Board,
     *,
-    split: Split,
+    split: Split | None = None,
     card_image: str | None = None,
     card_rom: str | None = None,
     boots_from_host: bool = False,
@@ -123,9 +139,12 @@ def blade(
     scenario: Scenario | None = None,
     cache: bool = False,
     channels: int = 0,
+    errors: bool = False,
+    telemetry: bool = False,
     engines: int = 1,
     instances: int = 1,
-) -> None:
+    script: HostScript | None = None,
+) -> PlacedCards:
     """Describe the blade, the model split across its cards as `split` says.
 
     Each card runs `card_image`, the Zephyr firmware's ELF file, or 🎭
@@ -162,8 +181,41 @@ def blade(
     nothing, but in one of `SHARED_SCENARIOS`, with two channels and two
     engines or more: then the second user is there too, with its `instances`.
     There is no third.
+
+    With `errors`, each card reports its errors to its host
+    (docs/models/card-errors.md): `card.errors()` has them, and a workload that
+    crashes leaves a dump in `card.crash_dumps`. With `telemetry` besides, it
+    has sensors, and `card.telemetry()` says how hot it is
+    (docs/models/card-telemetry.md). 🧵 What is returned has the cards
+    themselves, by number, for Python to do to them what their host cannot:
+    `placed[1].sensors` has one hot, and `placed[1].memory_errors` gives its
+    memory some errors.
+
+    With a `script` the host does that, once it has opened the cards, in place
+    of answering a prompt: so it takes no `split`, `held_down`, `scenario`,
+    `cache` or `instances`. 💡 As with
+    a grid's, a board of your own, which calls this one with it, is how to run
+    one (`socpuppet.boards.grid.grid`).
     """
-    if split not in SPLITS:
+    if script is not None and (
+        split is not None
+        or scenario is not None
+        or held_down is not None
+        or cache
+        or instances != 1
+    ):
+        raise ValueError(
+            "The blade was given a script for its host, and something for "
+            "what the host does without one. Leave out script=, or else "
+            "split=, scenario=, held_down=, cache= and instances=."
+        )
+    if script is None and split is None:
+        raise ValueError(
+            "The blade was not told what its host is to do. Give it split=, "
+            f"{' or '.join(repr(each) for each in SPLITS)}, to have a prompt "
+            "answered, or a script= of your own."
+        )
+    if script is None and split not in SPLITS:
         raise ValueError(
             f"The blade was asked to split its model {split!r}, and splits "
             f"it {' or '.join(repr(each) for each in SPLITS)}."
@@ -194,6 +246,7 @@ def blade(
     card_programs = CardPrograms(
         card_image, card_rom, from_host=boots_from_host
     )
+    placed = PlacedCards()
     board.soc(
         "host",
         functools.partial(
@@ -207,6 +260,7 @@ def blade(
             three_users=channels >= 3,
             activates=engines >= 2,
             instances=instances,
+            script=script,
         ),
     )
     board.soc("switch", _the_switch)
@@ -217,7 +271,10 @@ def blade(
                 add_card_soc,
                 number=number,
                 programs=card_programs,
+                placed=placed,
                 channels=channels,
+                errors=errors,
+                telemetry=telemetry,
                 engines=engines,
             ),
         )
@@ -230,13 +287,14 @@ def blade(
     pcie_link(
         board, "switch_management", "host", "switch", device=SWITCH_DEVICE
     )
+    return placed
 
 
 def _the_host(
     platform: Platform,
     *,
     card_programs: CardPrograms,
-    split: Split,
+    split: Split | None,
     held_down: int | None,
     scenario: Scenario | None,
     cache: bool,
@@ -244,37 +302,44 @@ def _the_host(
     three_users: bool,
     activates: bool,
     instances: int,
+    script: HostScript | None,
 ) -> Soc:
     group = platform.group("host")
-    script = (
-        functools.partial(
-            _answer,
-            card_programs,
-            split=split,
-            held_down=held_down,
-            cache=cache,
-            two_users=two_users,
-            three_users=three_users,
-            activates=activates,
-            instances=instances,
+    does: Script
+    if script is not None:
+        does = functools.partial(_open_and_run, card_programs, script)
+    else:
+        # `blade` has refused any other.
+        assert split is not None
+        does = (
+            functools.partial(
+                _answer,
+                card_programs,
+                split=split,
+                held_down=held_down,
+                cache=cache,
+                two_users=two_users,
+                three_users=three_users,
+                activates=activates,
+                instances=instances,
+            )
+            if scenario is None
+            else functools.partial(
+                _play,
+                scenario,
+                card_programs,
+                split=split,
+                cache=cache,
+                beside=(
+                    _cards_from_the_shared_one(instances)
+                    if two_users and activates and scenario in SHARED_SCENARIOS
+                    else ()
+                ),
+            )
         )
-        if scenario is None
-        else functools.partial(
-            _play,
-            scenario,
-            card_programs,
-            split=split,
-            cache=cache,
-            beside=(
-                _cards_from_the_shared_one(instances)
-                if two_users and activates and scenario in SHARED_SCENARIOS
-                else ()
-            ),
-        )
-    )
     host = add_scripted_host(
         platform,
-        script,
+        does,
         group=group,
         root_ports=True,
         devices=CARDS + 1,
@@ -283,6 +348,26 @@ def _the_host(
         consoles={"host": add_console(host, group)},
         ports=root_complex_ports(host.root_complex),
     )
+
+
+def _open(
+    card_programs: CardPrograms,
+) -> Steps[tuple[list[Card], FabricRegisters, FabricManager]]:
+    """The cards and the switch opened, and a manager for the fabric."""
+    cards = yield from bring_up_the_cards(images=card_programs.images())
+    switch = yield from bring_up_the_switch()
+    fabric = FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
+    return cards, switch, fabric
+
+
+def _open_and_run(
+    card_programs: CardPrograms, script: HostScript
+) -> Steps[None]:
+    """The host's script: one that was given to the blade."""
+    cards, _switch, fabric = yield from _open(card_programs)
+    yield from script(cards, fabric, IDS)
+    yield from _say_what_was_sent(fabric)
+    yield from say("done")
 
 
 def _answer(
@@ -297,9 +382,7 @@ def _answer(
     instances: int,
 ) -> Steps[None]:
     """The host's script: the fabric brought up, and the prompt answered."""
-    cards = yield from bring_up_the_cards(images=card_programs.images())
-    switch = yield from bring_up_the_switch()
-    fabric = FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
+    cards, switch, fabric = yield from _open(card_programs)
     model = transformer.Transformer()
     split_up = programs(split, model, IDS, cache=cache)
     try:
@@ -335,12 +418,17 @@ def _answer(
             cards, split_up, transformer.encode(PROMPT), TOKENS, cache=cache
         )
         yield from say(f"tokens {transformer.decode(answer)}")
+    yield from _say_what_was_sent(fabric)
+    yield from say("done")
+
+
+def _say_what_was_sent(fabric: FabricManager) -> Steps[None]:
+    """What each card sent across the scale-up link, a line for each."""
     for number, sent in enumerate((yield from fabric.traffic())):
         yield from say(
             f"sent {card_name(number)}: {sent.writes} writes, {sent.atomics} "
             f"atomics, {sent.reads} reads, {sent.bytes} bytes"
         )
-    yield from say("done")
 
 
 def _answer_on_engines_of_its_own(
@@ -582,9 +670,7 @@ def _play(
     beside: Sequence[int],
 ) -> Steps[None]:
     """The host's script in a scenario: the cards and switch opened."""
-    cards = yield from bring_up_the_cards(images=card_programs.images())
-    switch = yield from bring_up_the_switch()
-    fabric = FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
+    cards, switch, fabric = yield from _open(card_programs)
     faults = Faults([card_registers(n) for n in range(CARDS)], switch)
     yield from play(
         scenario,

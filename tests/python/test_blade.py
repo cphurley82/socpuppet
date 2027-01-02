@@ -25,12 +25,31 @@ Every run is free-running: none of these must repeat to the nanosecond,
 only give the same tokens, and they do whatever the clocks do.
 """
 
+import re
 import shutil
 import time
 
 import pytest
 
 import socpuppet as sp
+from a_card_in_trouble import (
+    COOL,
+    RAN_WELL,
+    WARM,
+    the_cards_of,
+    what_each_card_says,
+    with_a_crash,
+    with_a_warm_card,
+    with_an_error,
+)
+from a_card_in_trouble import (
+    UNLUCKY as IN_TROUBLE,
+)
+from card_kinds import (
+    CARD_KINDS,
+    KINDS_THAT_CONTAIN_A_CRASH,
+    KINDS_THAT_LOOK_AT_THEIR_SENSORS,
+)
 from card_with_a_cpu import FIRMWARE, LOADER, ROM, boots_from_its_host
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import transformer
@@ -147,6 +166,24 @@ def the_blade(record_property):
             ),
         )
         return board_run.transcript
+
+    return run
+
+
+@pytest.fixture
+def blade_said():
+    """Runs the blade that `describe` describes, and returns what its host
+    said."""
+
+    def run(describe, cores=1, **arguments):
+        transcript = sp.run_on_cores(
+            describe,
+            cores=cores,
+            until=the_host_is_done,
+            timeout=STUCK,
+            **arguments,
+        ).transcript
+        return what_the_host_said(transcript, "")
 
     return run
 
@@ -847,10 +884,76 @@ class TestTheBladeWithACacheWhenThingsGoWrong:
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
 
 
+@pytest.mark.platform
+class TestTheBladeOneOfWhoseCardsIsInTrouble:
+    @pytest.mark.parametrize("cores", [1, 6])
+    @pytest.mark.parametrize("kind", CARD_KINDS)
+    def test_an_error_is_in_the_errors_of_that_card_alone(
+        self, blade_said, firmware, kind, cores
+    ):
+        said = blade_said(
+            blade_with_an_error, cores=cores, **the_cards_of(kind, firmware)
+        )
+
+        errors = what_each_card_says(said, CARDS)
+        assert "ENGINE CONTAINED" in errors.pop(IN_TROUBLE)
+        assert errors == ["no errors"] * len(errors)
+
+    @pytest.mark.parametrize("kind", KINDS_THAT_CONTAIN_A_CRASH)
+    def test_a_crash_leaves_its_dump_with_that_card_alone(
+        self, blade_said, firmware, kind
+    ):
+        said = blade_said(blade_with_a_crash, **the_cards_of(kind, firmware))
+
+        ended = what_each_card_says(said, CARDS)
+        assert re.fullmatch(
+            r"crashed, dumps of runs \[\d+\]", ended.pop(IN_TROUBLE)
+        )
+        assert ended == [RAN_WELL] * len(ended)
+
+    @pytest.mark.parametrize("kind", KINDS_THAT_LOOK_AT_THEIR_SENSORS)
+    def test_each_card_says_how_warm_it_is_itself(
+        self, blade_said, firmware, kind
+    ):
+        said = blade_said(
+            blade_with_a_warm_card, **the_cards_of(kind, firmware)
+        )
+
+        warm = [str(COOL)] * CARDS
+        warm[IN_TROUBLE] = str(WARM)
+        assert what_each_card_says(said, CARDS) == warm
+
+
 class TestTheBladeBoard:
     def test_asked_to_split_its_model_a_way_it_does_not_know_is_refused(self):
         with pytest.raises(ValueError, match=r"'spam'.*'tensor parallel'"):
             blade(sp.Board(), split="spam")
+
+    @pytest.mark.parametrize(
+        "more",
+        [
+            {"split": "tensor parallel"},
+            {"scenario": "card reset"},
+            {"held_down": 1},
+            {"cache": True},
+            {"instances": 2},
+        ],
+    )
+    def test_given_a_script_and_what_the_host_does_without_one_is_refused(
+        self, more
+    ):
+        with pytest.raises(ValueError, match="Leave out script="):
+            blade(sp.Board(), script=does_nothing, **more)
+
+    def test_told_nothing_for_its_host_to_do_is_refused(self):
+        with pytest.raises(ValueError, match=r"split=.* or a script="):
+            blade(sp.Board())
+
+    def test_has_no_card_to_give_until_it_is_placed_and_says_so(self):
+        placed = blade(sp.Board(), split="tensor parallel")
+
+        with pytest.raises(LookupError, match=r"Card 2 is not .*none.*cores=1"):
+            placed[2]
 
     @pytest.mark.parametrize("instances", [0, CARDS + 1])
     def test_asked_for_an_instance_more_than_it_has_cards_or_none_is_refused(
@@ -888,6 +991,26 @@ class TestTheBladeBoard:
                 engines=engines,
                 instances=2,
             )
+
+
+def blade_with_an_error(board, **arguments):
+    """A blade `with_an_error` on one of its cards."""
+    with_an_error(blade, board, **arguments)
+
+
+def blade_with_a_crash(board, **arguments):
+    """A blade `with_a_crash` on one of its cards."""
+    with_a_crash(blade, board, **arguments)
+
+
+def blade_with_a_warm_card(board, **arguments):
+    """A blade `with_a_warm_card` on one of its cards."""
+    with_a_warm_card(blade, board, **arguments)
+
+
+def does_nothing(cards, fabric, ids):
+    """A script for the blade's host."""
+    yield from ()
 
 
 def of_each_card(idle, *, engines):

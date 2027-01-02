@@ -27,6 +27,7 @@ from socpuppet.boards.accelerator_card import (
     CardPrograms,
     add_accelerator_behind_an_endpoint,
     card_group,
+    card_name,
 )
 from socpuppet.boards.drive import connect_the_link, endpoint_ports
 from socpuppet.components import (
@@ -46,6 +47,25 @@ from socpuppet.regs import scale_up_switch
 #: function says it is.
 SWITCH_DEVICE_ID = 0x5CA1
 SWITCH_CLASS = 0x06_80_00
+
+
+class PlacedCards(dict[int, AcceleratorCard]):
+    """🧵 The cards of a board of several SoCs, each by its number.
+
+    `cards[1].sensors.engines.celsius = 82.0`: it is what whoever holds the
+    board in their hands can do to a card, and its host cannot. ⚠️ A card is
+    here once it is placed, which is before the board runs, and only in the
+    process that it is placed in: on one core, all of them are.
+    """
+
+    def __missing__(self, number: int) -> AcceleratorCard:
+        here = ", ".join(card_name(each) for each in self) or "none"
+        raise LookupError(
+            f"Card {number} is not here. Of the board's cards this process "
+            f"has {here}. They are here once the board is placed, just before "
+            "it runs, and only those that are placed in this process: with "
+            "cores=1 that is every one."
+        )
 
 
 class ScaleUpFabric(NamedTuple):
@@ -139,8 +159,11 @@ def add_card_soc(
     *,
     number: int,
     programs: CardPrograms,
+    placed: PlacedCards,
     neighbours: int = 0,
     channels: int = 0,
+    errors: bool = False,
+    telemetry: bool = False,
     engines: int = 1,
 ) -> Soc:
     """🧵 Accelerator card `number` as a SoC of a board of its own.
@@ -149,7 +172,8 @@ def add_card_soc(
     scale-up link's: its scale-up port's, for a link to a switch, or with
     `neighbours` its forwarder's, for a link to each of so many. It runs
     `programs`, and has `channels` data channels and `engines` tensor
-    engines.
+    engines. With `errors` it reports them, and with `telemetry` too it has
+    sensors. `placed` has it from then on.
     """
     card = add_accelerator_behind_an_endpoint(
         platform,
@@ -161,8 +185,11 @@ def add_card_soc(
         boot=programs.boot,
         neighbours=neighbours,
         channels=channels,
+        errors=errors,
+        telemetry=telemetry,
         engines=engines,
     )
+    placed[number] = card
     # It has one: the card was described behind it.
     assert card.endpoint is not None
     return Soc(

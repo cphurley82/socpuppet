@@ -305,7 +305,7 @@ def place_onto_machines(
 
 
 def run_on_cores(
-    describe: Callable[..., None],
+    describe: Callable[..., object],
     *,
     cores: int,
     until: Callable[[Transcript], bool],

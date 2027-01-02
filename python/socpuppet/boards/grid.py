@@ -54,7 +54,11 @@ from socpuppet.boards.accelerator import (
 )
 from socpuppet.boards.accelerator_card import CardPrograms, card_name
 from socpuppet.boards.drive import connect_the_link, pcie_link
-from socpuppet.boards.scale_up import add_card_soc, neighbours_link
+from socpuppet.boards.scale_up import (
+    PlacedCards,
+    add_card_soc,
+    neighbours_link,
+)
 from socpuppet.boards.scripted_host import (
     WINDOWS_FOR_EVERY_BUS,
     add_console,
@@ -123,9 +127,11 @@ def grid(
     card_rom: str | None = None,
     boots_from_host: bool = False,
     channels: int = 0,
+    errors: bool = False,
+    telemetry: bool = False,
     engines: int = 1,
     script: HeadNodeScript = try_every_pair,
-) -> None:
+) -> PlacedCards:
     """Describe a grid of `rows` by `columns` chips and its head node.
 
     Each chip runs `card_image`, the Zephyr firmware's ELF file, or 🎭 with
@@ -140,12 +146,22 @@ def grid(
     tensor engines, for as many programs to be activated on
     (docs/models/card-engines.md). A grid need not be square.
 
+    With `errors`, each chip reports its errors to its host
+    (docs/models/card-errors.md): `card.errors()` has them, and a workload that
+    crashes leaves a dump in `card.crash_dumps`. With `telemetry` besides, it
+    has sensors, and `card.telemetry()` says how hot it is
+    (docs/models/card-telemetry.md). 🧵 What is returned has the chips
+    themselves, by number, for Python to do to them what their host cannot:
+    `placed[1].sensors` has one hot, and `placed[1].memory_errors` gives its
+    memory some errors.
+
     The head node runs `script`. 💡 `sp.run_on_cores` hands a board what
     JSON can carry, which a script is not: a board of its own, which calls
     this one with it, is how to run another.
     """
     _refuse_a_grid_there_is_no_room_for(rows, columns)
     chips = range(rows * columns)
+    placed = PlacedCards()
     card_programs = CardPrograms(
         card_image, card_rom, from_host=boots_from_host
     )
@@ -167,8 +183,11 @@ def grid(
                 add_card_soc,
                 number=chip,
                 programs=card_programs,
+                placed=placed,
                 neighbours=len(neighbours),
                 channels=channels,
+                errors=errors,
+                telemetry=telemetry,
                 engines=engines,
             ),
         )
@@ -182,6 +201,7 @@ def grid(
             (card_name(chip), port),
             (card_name(other), far_port),
         )
+    return placed
 
 
 def neighbours_of(chip: int, *, rows: int, columns: int) -> list[int]:

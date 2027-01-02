@@ -754,7 +754,7 @@ What a user can rely on, and what it is told when it cannot:
 
 ### Errors
 
-A card described with `errors=True` can tell its host what goes wrong inside it: an error of its memory's, its link's, its engine's or its firmware's own is counted, and a record of it sent to the host in a ring kept for that. For a program of yours:
+A card described with `errors=True`, which [the blade](../blade.md#run-it) and [the grid](../grid.md#run-it) take too, can tell its host what goes wrong inside it: an error of its memory's, its link's, its engine's or its firmware's own is counted, and a record of it sent to the host in a ring kept for that. For a program of yours:
 
 - `card.errors()` gives an `sp.CardErrors`: how many errors there have been, by source and severity, and the records of them.
 - A run of a program whose memory went bad raises `sp.CardMemoryError`: load the program again.
@@ -776,7 +776,7 @@ An engine can hang or crash. The card then saves what may explain it, resets tha
 
 ### Telemetry
 
-A card described with `errors=True, telemetry=True` has 🎭 **sensors**, stand-ins for the small chips that measure, for three temperatures and the power it draws, on an I2C bus of its CPU's. 🧵 `card.sensors.engines.celsius = 96.0` is how its engines get hot. Its frontend has a page of registers where the card's firmware writes what they say, for the host to read. Past a limit that the host can set the card says so, and past one of its own it stops its runs and takes no more until it has cooled. [The card's telemetry](card-telemetry.md) is the contract.
+A card described with `errors=True, telemetry=True`, on those boards too, has 🎭 **sensors**, stand-ins for the small chips that measure, for three temperatures and the power it draws, on an I2C bus of its CPU's. 🧵 `card.sensors.engines.celsius = 96.0` is how its engines get hot. Its frontend has a page of registers where the card's firmware writes what they say, for the host to read. Past a limit that the host can set the card says so, and past one of its own it stops its runs and takes no more until it has cooled. [The card's telemetry](card-telemetry.md) is the contract.
 
 🚧 Only 🎭 the stand-in for the firmware does this so far: `firmware=scripted_firmware().script`. The Zephyr firmware does not look at the sensors yet.
 
