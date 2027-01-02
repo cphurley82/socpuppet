@@ -44,8 +44,10 @@ pytestmark = [pytestmark, pytest.mark.long]
 
 WATCHES_A_CARDS_HEAT = REPO / "tools" / "guest" / "watch_a_cards_heat.py"
 OF_THE_HEAT = "guest: heat: "
-#: The card's number for its memory's sensor.
-MEMORY = 2
+#: The card's numbers for its engines' sensor and its memory's.
+ENGINES, MEMORY = 1, 2
+#: Many looks of the card's firmware, and fewer than the driver waits for.
+LATE = 10
 #: What the program asks for by a number, which are its `Ask`.
 ALL_COOL = ASKS + 0x21
 ENGINES_AT_82 = ASKS + 0x22
@@ -79,7 +81,7 @@ def steps_that_have_its_sensors_say(said, card):
 
 
 def a_card_that_gets_hot(
-    *, script=None, boot=None, errors=True, telemetry=True
+    *, script=None, boot=None, channels=2, errors=True, telemetry=True
 ):
     """A guest's board whose card heats up as its host asks.
 
@@ -87,7 +89,7 @@ def a_card_that_gets_hot(
     board = guest_accelerator(
         firmware=[script or scripted_firmware().script],
         boot=boot,
-        channels=2,
+        channels=channels,
         errors=errors,
         telemetry=telemetry,
     )
@@ -451,6 +453,56 @@ class TestACardInTheGuestThatHasOnlySomeOfTheSensors:
         files = [line.split()[0] for line in scenes["the files"]]
         sensors = {file.split("_")[0] for file in files}
         assert sensors == {"name", "power1", "temp1", "temp2", "update"}
+
+
+def says_its_highest_limit_late():
+    """🎭 A script for a card's CPU: the stand-in's, in whose page the highest
+    that the engines' warning limit can be is 0 until it has looked many times,
+    as all of a page is from a reset until the firmware has started."""
+    page = FRONTEND_BASE + accelerator_frontend.SIZE
+    highest = (
+        page
+        + accelerator_telemetry.SENSOR
+        + ENGINES * accelerator_telemetry.SENSOR_STRIDE
+        + accelerator_telemetry.SENSOR_WARNING_HIGHEST
+    )
+
+    late = []
+
+    def say(operation, answer):
+        if operation.kind == "write32" and operation.operands[0] == highest:
+            late.append(operation)
+            yield sp.write32(highest, 0)
+        if operation == sp.write32(page + accelerator_telemetry.LOOKS, LATE):
+            yield late.pop()
+        return answer
+
+    return with_a_say(scripted_firmware().script, say)
+
+
+@pytest.mark.platform
+class TestACardInTheGuestThatSaysItsLimitsLate:
+    def test_takes_a_limit_as_soon_as_hwmon_has_it(self):
+        # So does one that somebody else resets as the driver reads them.
+        scenes = what_the_guest_says(
+            a_card_that_gets_hot(script=says_its_highest_limit_late()),
+            "at_once",
+        )
+
+        assert scenes["at once"] == ["80000"]
+
+
+@pytest.mark.platform
+class TestACardWithSensorsInTheGuestThatOneProgramHasAtATime:
+    def test_has_its_own_limit_again_once_its_driver_has_gone(self):
+        # With no data channels the driver does not reset it as it goes.
+        scenes = what_the_guest_says(
+            a_card_that_gets_hot(channels=0), "another_driver"
+        )
+
+        assert scenes["another driver, a limit"] == ["80000"]
+        assert scenes["another driver, the card before it"] == ["90000"]
+        assert scenes["another driver"] == ["temp2_max 90000"]
 
 
 NO_SENSORS = ["None, counts []; job right"]

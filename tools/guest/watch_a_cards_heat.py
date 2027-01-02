@@ -36,11 +36,14 @@ from read_a_cards_errors import (
 from read_a_cards_errors import Ask as AskForErrors
 from share_a_card import DRIVER, HOST, SOON, UNDER_WAY, users
 
-from socpuppet.regs import accelerator_rings
+from socpuppet.regs import accelerator_rings, accelerator_telemetry
 from socpuppet.sysfs import DEVICES, SysfsFunction
 
 #: How long, in seconds, the driver looks for sensors, and a little more.
 LOOKS_FOR = 6.0
+#: The engines' sensor in the card's page, and how far apart two sensors are.
+ENGINES = 1
+STRIDE = accelerator_telemetry.SENSOR_STRIDE
 
 
 class Ask(enum.IntEnum):
@@ -156,6 +159,25 @@ def wait_until_watched() -> None:
             ),
         )
     wait_for("had a reading", lambda: read("power1_input") != "ENODATA")
+
+
+def the_engines_limit() -> int:
+    """The engines' warning limit, as the card itself says, with no driver.
+
+    It is the last that was asked for, once the card has had time to hear of
+    another.
+    """
+    with SysfsFunction(ADDRESS) as card:
+        page = card.read32(accelerator_rings.TELEMETRY)
+        engines = page + accelerator_telemetry.SENSOR + ENGINES * STRIDE
+        limit = engines + accelerator_telemetry.SENSOR_WARNING
+        asked = engines + accelerator_telemetry.SENSOR_WARNING_ASKED
+        wait_until(lambda: not card.read32(asked))
+        before = card.read32(accelerator_telemetry.LOOKS + page)
+        wait_until(
+            lambda: card.read32(accelerator_telemetry.LOOKS + page) > before
+        )
+        return card.read32(limit)
 
 
 def cool_down() -> None:
@@ -309,11 +331,18 @@ def down() -> None:
 
 def another_driver() -> None:
     """Let the driver go of the card, and take it again."""
-    write("temp2_max", 80_000)
+    limit = f"{write('temp2_max', 80_000)}{read('temp2_max')}"
+    say("another driver, a limit", limit)
     (DRIVER / "unbind").write_text(ADDRESS)
     say("another driver, before it", str(the_folder()))
+    say("another driver, the card before it", str(the_engines_limit()))
     (DRIVER / "bind").write_text(ADDRESS)
     say_of("another driver", "temp2_max")
+
+
+def at_once() -> None:
+    """Set a limit as soon as hwmon has the card."""
+    say("at once", f"{write('temp2_max', 80_000)}{read('temp2_max')}")
 
 
 def will_not_take_it() -> None:
@@ -347,6 +376,7 @@ SCENES: dict[str, Callable[[], None]] = {
     "reset_beneath": reset_beneath,
     "down": down,
     "another_driver": another_driver,
+    "at_once": at_once,
     "will_not_take_it": will_not_take_it,
     "no_sensors": no_sensors,
 }

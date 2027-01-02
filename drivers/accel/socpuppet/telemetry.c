@@ -313,27 +313,40 @@ static const struct hwmon_chip_info sp_hwmon_chip = {
 };
 
 /* Keep what the card says of @sensor's limits, which another firmware may say
- * otherwise after a reset.
+ * otherwise after a reset. Returns whether it says them: somebody else may have
+ * reset it just now, and then what was known of them stays.
  */
-static void sp_sensor_learn(struct sp_telemetry *telemetry, unsigned int sensor)
+static bool sp_sensor_learn(struct sp_telemetry *telemetry, unsigned int sensor)
 {
 	struct sp_sensor_info *info = &telemetry->sensors[sensor];
+	u32 critical, hysteresis, own, highest;
 
-	WRITE_ONCE(info->highest,
-		   sp_sensor_get(telemetry, sensor,
-				 ACCELERATOR_TELEMETRY_SENSOR_WARNING_HIGHEST));
-	WRITE_ONCE(info->critical,
-		   sp_sensor_get(telemetry, sensor,
-				 ACCELERATOR_TELEMETRY_SENSOR_CRITICAL));
-	WRITE_ONCE(info->hysteresis,
-		   sp_sensor_get(telemetry, sensor,
-				 ACCELERATOR_TELEMETRY_SENSOR_HYSTERESIS));
+	info->is_there = sp_sensor_get(telemetry, sensor,
+				       ACCELERATOR_TELEMETRY_SENSOR_KIND) ==
+			 sp_sensors[sensor].kind;
+	if (!info->is_there)
+		return true;
+	critical = sp_sensor_get(telemetry, sensor,
+				 ACCELERATOR_TELEMETRY_SENSOR_CRITICAL);
+	hysteresis = sp_sensor_get(telemetry, sensor,
+				   ACCELERATOR_TELEMETRY_SENSOR_HYSTERESIS);
+	own = sp_sensor_get(telemetry, sensor,
+			    ACCELERATOR_TELEMETRY_SENSOR_WARNING);
+	/* Last: a reset before any of the others has it 0 as well, until the
+	 * firmware is up again.
+	 */
+	highest = sp_sensor_get(telemetry, sensor,
+				ACCELERATOR_TELEMETRY_SENSOR_WARNING_HIGHEST);
+	if (!highest)
+		return false;
+	WRITE_ONCE(info->critical, critical);
+	WRITE_ONCE(info->hysteresis, hysteresis);
+	WRITE_ONCE(info->highest, highest);
 	guard(mutex)(&telemetry->lock);
 	/* It is the card's own only while nobody asks for another. */
 	if (!info->asked)
-		WRITE_ONCE(info->own,
-			   sp_sensor_get(telemetry, sensor,
-					 ACCELERATOR_TELEMETRY_SENSOR_WARNING));
+		WRITE_ONCE(info->own, own);
+	return true;
 }
 
 bool sp_telemetry_find_the_sensors(struct sp_telemetry *telemetry)
@@ -347,14 +360,13 @@ bool sp_telemetry_find_the_sensors(struct sp_telemetry *telemetry)
 	if (!ioread32(telemetry->page + ACCELERATOR_TELEMETRY_LOOKS))
 		return false;
 	for (i = 0; i < SP_SENSORS; i++)
-		sp_sensor_learn(telemetry, i);
+		if (!sp_sensor_learn(telemetry, i))
+			return false;
+	/* A card that was reset meanwhile has said that it has no sensors. */
+	if (!ioread32(telemetry->page + ACCELERATOR_TELEMETRY_LOOKS))
+		return false;
 	if (telemetry->hwmon)
 		return true;
-	for (i = 0; i < SP_SENSORS; i++)
-		telemetry->sensors[i].is_there =
-			sp_sensor_get(telemetry, i,
-				      ACCELERATOR_TELEMETRY_SENSOR_KIND) ==
-			sp_sensors[i].kind;
 	/* Not the devm_ one: that would go before the card's interrupts do, and an
 	 * alarm would be told to what is no longer there.
 	 */

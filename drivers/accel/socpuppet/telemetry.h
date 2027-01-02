@@ -72,7 +72,8 @@ static inline bool sp_telemetry_is_there(const struct sp_telemetry *telemetry)
 /*
  * Give hwmon the card's sensors, if it has not been given them, once the card's
  * firmware has looked at them since its reset. Returns whether the firmware has,
- * even if hwmon would not take them. ⚠️ For a card with a telemetry page, and one
+ * even if hwmon would not take them. If it has not, or the card was reset by
+ * somebody else meanwhile, ask again later. ⚠️ For a card with a telemetry page, and one
  * caller at a time.
  */
 bool sp_telemetry_find_the_sensors(struct sp_telemetry *telemetry);
