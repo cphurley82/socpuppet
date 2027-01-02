@@ -486,6 +486,35 @@ A program sees what it sees [over any host](card-errors.md#reading-them-from-pyt
 
 `tools/guest/read_a_cards_errors.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_reads_a_cards_errors.py`.
 
+#### A workload that crashes
+
+One of the card's engines can crash or hang by the work it is given, and the rest of the card goes on. [The card's crashes](card-crashes.md) is the page about that: the card stops the workload, resets that engine alone, and says so. The driver's part is small, because nothing has to be mended:
+
+- **The user whose run it was** has the answer `CRASHED` to it, by `RECEIVE`, like any other answer. No call fails, and `card.restart()` has the workload back ([from Python](card-crashes.md#-from-python)). Nobody else notices. It is not one of the card's deaths.
+- **The log** says which engine, how, and at which step:
+
+```text
+socpuppet_accel 0000:00:04.0: error 1: ENGINE CONTAINED, engine 0 trapped at step 1, hit channel 1, failed request 4; its dump has 400 bytes
+```
+
+- **The dump** is what the card saved of the engine just before the reset: its registers, the steps around the crash and the start of the numbers it was working on. The driver gives the card 64 KiB of the host's memory to write it in, right behind the ring of its errors, and hands a copy to 🐧 **devcoredump**, the kernel's collector of such dumps. That makes a file of it, which root alone may read:
+
+```text
+# ls /sys/class/devcoredump/
+devcd1  disabled
+# cp /sys/class/devcoredump/devcd1/data crash.bin
+# python3 -c 'import socpuppet as sp; print(sp.CrashDump.from_bytes(open("crash.bin", "rb").read()))'
+Crash dump: engine 0 trapped at step 1, of 3 steps
+...
+# echo seen > /sys/class/devcoredump/devcd1/data
+```
+
+⚠️ **The collector keeps one dump for each card**, until somebody writes to the file, as the last line does, or for five minutes. Another that comes meanwhile is thrown away, and the log's line does not know. ⚠️ A dump has a user's numbers in it, so the log says how long it is and nothing of what is in it.
+
+💡 **When there is no dump**, the line in the log ends before "its dump". The card's firmware may be from before there were any (`INTERFACE_VERSION` less than `EIGHTH`), the kernel may be built without the collector, there may have been no memory for the room, or a second engine crashed before the driver had taken the first one's. 🚧 The Zephyr firmware is from before there were any, so far, and 🎭 the stand-in for it is not.
+
+`tools/guest/outlive_a_crash.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_outlives_a_crash.py`.
+
 ### How hot the card is
 
 A card made with sensors says how hot it is and how much power it draws, and what it does when that is too much. [The card's telemetry](card-telemetry.md) is the page about that. 🐧 Linux has one interface for such numbers, **hwmon** (hardware monitoring), which a computer's own temperatures and fans are in too. This driver gives hwmon the card, and hwmon makes the files, for anyone to read:
@@ -709,4 +738,4 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
 - `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `channel.c` a channel's rings, `boot.c` its boots, `errors.c` its errors, `telemetry.c` what its sensors say, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
 - 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
 - `python/socpuppet/accel.py` is the runtime's driver over it, `python/socpuppet/sysfs.py` has the registers of the switch and of a card's forwarder, and `python/socpuppet/link_interrupts.py` their interrupts.
-- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, `tests/python/test_qemu_guest_boots_cards.py` with cards that boot from their host, `tests/python/test_qemu_guest_shares_a_card.py` with a card that several users share, `tests/python/test_qemu_guest_gives_a_card_its_id.py` with one that is given its ID beside them, `tests/python/test_qemu_guest_reads_a_cards_errors.py` with one that has errors and dies, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers and flags to it.
+- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, `tests/python/test_qemu_guest_boots_cards.py` with cards that boot from their host, `tests/python/test_qemu_guest_shares_a_card.py` with a card that several users share, `tests/python/test_qemu_guest_gives_a_card_its_id.py` with one that is given its ID beside them, `tests/python/test_qemu_guest_reads_a_cards_errors.py` with one that has errors and dies, `tests/python/test_qemu_guest_outlives_a_crash.py` with one whose workloads crash, `tests/python/test_qemu_guest_watches_a_cards_heat.py` with one that gets hot, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers and flags to it.

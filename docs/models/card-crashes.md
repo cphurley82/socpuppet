@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Built so far: the card, with 🎭 the stand-in for its firmware, and 🧵 the runtime.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Built so far: the card, with 🎭 the stand-in for its firmware, 🧵 the runtime, and 🐧 the card's Linux driver.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. 🐧 The driver logs the crash, and hands its dump to the kernel's collector. The Zephyr firmware does nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -314,10 +314,10 @@ Three things about an access to another card, for whoever builds this. All are t
 
 ## What the host's driver has to do
 
-This is for 🐧 [the Linux driver](card-linux-driver.md), 🚧 which does none of it yet. ✅ 🧵 The runtime does the first three where it works the card's registers itself: on the scripted host, and in a program that has the card through VFIO or vfio-user.
+✅ 🐧 [The Linux driver](card-linux-driver.md#a-workload-that-crashes) does all of this. 🧵 The runtime does the first three where it works the card's registers itself: on the scripted host, and in a program that has the card through VFIO or vfio-user.
 
-1. **Give room**: 64 KiB more behind the event ring, and `DUMP_ROOM` set once the ring is enabled, after every reset too. Only firmware that speaks `EIGHTH` is given any. 🧵 The runtime asks which it speaks each time it enables a card that reports errors, before its user can ask for anything, with an `IDENTIFY` whose `ID` is 0. A host with too little memory for the room has the ring alone, and no dumps.
-2. **At a record whose `DUMP` is not 0**, copy that many bytes out and set `DUMP_ROOM` again at once, with `ENABLE`, since a zero there would disable the ring. ⚠️ The card's word for how many is not trusted: more than there is room for is cut down to that, with a line in the log. 🧵 The runtime has no log, and the record says it when it is printed.
+1. **Give room**: 64 KiB more behind the event ring, and `DUMP_ROOM` set once the ring is enabled, after every reset too. Only firmware that speaks `EIGHTH` is given any. 🧵 The runtime asks which it speaks each time it enables a card that reports errors, before its user can ask for anything, with an `IDENTIFY` whose `ID` is 0. A host with too little memory for the room has the ring alone, and no dumps. 🐧 The driver asks in the same way, on the control channel, whenever a program enables a channel, and remembers the answer until the card is enabled anew. On a card with no data channels that channel is the program's, so the driver asks before the program's `ENABLE` returns. Its own question is not a request that the card has answered when it counts [the three deaths](card-linux-driver.md#a-card-that-dies), or a card that dies each time it starts would never be left down.
+2. **At a record whose `DUMP` is not 0**, copy that many bytes out and set `DUMP_ROOM` again at once, with `ENABLE`, since a zero there would disable the ring. ⚠️ The card's word for how many is not trusted: more than there is room for is cut down to that, and the error's line in the log says so. 🧵 The runtime has no log, and the record says it when it is printed.
 3. **Log it**, one line, as for every error.
 4. **Hand the copy to the kernel's collector**, and forget it.
 
@@ -334,7 +334,7 @@ Linux has one place for dumps like this, whatever the device: **devcoredump**. A
 - **It keeps one for each device.** Hand it a second while the first is there, and it throws the second away without telling the driver. So a workload that crashes over and over leaves its first dump, and the log's line says that the card gave a dump, not that there is a file.
 - **It can be left out of a kernel**, and then the call does nothing but free the buffer. The driver looks when it is built, and on such a kernel it gives the card no room at all. Everything else on this page works, with no dump.
 
-⚠️ **The guest's kernel does not have it yet.** It is an option that nobody can choose by itself: it comes with the first driver in the kernel that asks for it, and ours is built outside the kernel, which cannot ask. The smallest way found is `CONFIG_REMOTEPROC=y` in `tools/guest/linux.config`, the kernel's framework for processors beside the main one, which selects it and brings no driver of its own. The kernel of the simulated RISC-V host leaves it out in the same way. 🎓 A distribution's kernel mostly has it, because many Wi-Fi drivers ask.
+✅ **The guest's kernel has it, by a way round.** It is an option that nobody can choose by itself: it comes with the first driver in the kernel that asks for it, and ours is built outside the kernel, which cannot ask. The smallest way found is `CONFIG_REMOTEPROC=y` in `tools/guest/linux.config`, the kernel's framework for processors beside the main one, which selects it and brings no driver of its own. 🚧 The kernel of the simulated RISC-V host leaves it out, so there is no dump there. 🎓 A distribution's kernel mostly has it, because many Wi-Fi drivers ask.
 
 ### What each user is told
 
@@ -381,7 +381,7 @@ What the user has to do depends on what their program keeps:
 | Exports memory to other cards | Stop the other cards' runs, which [`finish_together`](../blade.md#the-collectives) does. Then load the group's programs again, on every card: `deactivate`, `unload` and `load`. |
 | Crashes every time | Look at the step it names. It is a bug, and the dump is there to help find it. |
 
-- 🐧 **Under Linux both are the same today**: the card's driver passes the answers on and does not read them. It knows nothing of crashes until [it is taught to](#how-it-is-cut-up). So its line in the kernel's log is the one of a step that the engine refused, with no word of a crash, and it gives the card no room, so there is no dump.
+- 🐧 **Under Linux both are the same**: the card's driver passes the answers on and does not read them.
 - **The runtime restarts nothing by itself**, for the reason the card does not: only the user knows what was lost.
 - **`sp.CrashDump.from_bytes(data)`** takes a dump apart, whoever has the bytes: the runtime, or a file. Printed, it is a page for a person, of which this is the start:
 
@@ -426,7 +426,7 @@ And beside it:
 - A DSP engine at one step for longer than 100 ms, which is no hang, with a neighbour's runs answered meanwhile, and the other way about: a neighbour in the middle of such a step while the other engine crashes over and over. And one that has written over its own firmware: three tries, and `RETIRED` (`test_accelerator_crashes_on_dsp_engines.py`).
 - What must not be taken for a crash: a `WAIT` of many simulated seconds, and a run that is under way during a big `LOAD`.
 - An engine that is `broken`: three tries, `RETIRED`, `NO_ENGINE` at the restart, and `FATAL` when it was the last.
-- The dump, in the QEMU guest: read from `/sys/class/devcoredump/`, taken apart by `sp.CrashDump`, and compared with the registers, the descriptors and the tensors that the test put there. That it has nothing of eggs's, whose tensors are filled with a pattern to look for.
+- The dump, in the QEMU guest: read from `/sys/class/devcoredump/`, taken apart by `sp.CrashDump`, and compared with the steps and the numbers that the test put there. That it has nothing of eggs's, whose program is filled with a pattern to look for (`test_qemu_guest_outlives_a_crash.py`).
 
 ## What it leaves out
 
@@ -449,7 +449,7 @@ Each piece builds and is tested without the next.
 | 2 | ✅ **The stand-in firmware**, and the suite both are held to, on cards with 🎭 tensor engines and with DSP engines | The stand-in's activations, which are in, and ✅ a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
 | 3 | ✅ **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, `card.crash_dumps`, a split model that is loaded again |
 | 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and ✅ the DSP engine as for piece 2 | The suite of piece 2 |
-| 5 | **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |
+| 5 | ✅ **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |
 | 6 | 🧪 **The lab** | Piece 5 here | A workload crashed on purpose, its dump taken apart, and the workload brought back, under another's nose |
 
 The DSP engine gets this with M80, whose row has the card's CPU notice an engine that hangs or crashes: the beat, the reset and `TRAPPED` are in ([its page](dsp-engine.md#when-the-firmware-goes-wrong)), and a section of its own for the dump is not.

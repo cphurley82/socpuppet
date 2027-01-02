@@ -55,12 +55,20 @@ struct sp_errors {
 	/* The event ring, where the card writes a record of each. */
 	__le32 *ring;
 	dma_addr_t ring_dma;
+	/* Whether there is room behind the ring for a crash dump. There is none
+	 * if the kernel has no collector to hand one to, or had no memory for it.
+	 */
+	bool has_room;
 	/* Guards what follows, and the card's reset. */
 	struct mutex lock;
 	/* Whether the card has been told where the ring is, and not been reset
 	 * since. The ring may be disabled all the same.
 	 */
 	bool set_up;
+	/* Whether the card has been given that room, since the ring was enabled.
+	 * Then it is the card's, or has a dump in it whose record is to be read.
+	 */
+	bool has_given_room;
 	/* The slot of the next record. */
 	u32 head;
 	/* The card has the tail where the ring has no slot, and the log says so. */
@@ -108,6 +116,16 @@ void sp_errors_do_without(struct sp_errors *errors);
  */
 void sp_errors_enable(struct sp_errors *errors);
 
+/* Whether there is room for the card to write a crash dump in. */
+bool sp_errors_has_room(struct sp_errors *errors);
+
+/*
+ * Give the card that room, if its event ring is enabled, for the dump of each
+ * crash from now on. It is no matter if it has it already. ⚠️ Its firmware has to
+ * know of crash dumps.
+ */
+void sp_errors_give_room(struct sp_errors *errors);
+
 /* Read the last records, and have the card write no more. */
 void sp_errors_disable(struct sp_errors *errors);
 
@@ -116,7 +134,8 @@ void sp_errors_disable(struct sp_errors *errors);
  */
 bool sp_errors_let_go(struct sp_errors *errors);
 
-/* Log the errors that there are records of. Returns whether more have come
+/* Log the errors that there are records of, and hand the kernel's collector the
+ * crash dump of each that has one. Returns whether more have come
  * meanwhile, which the card does not interrupt for. Called with the lock held.
  */
 bool sp_errors_read_records(struct sp_errors *errors);

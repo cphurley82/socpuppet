@@ -60,7 +60,9 @@ struct sp_channel {
 	 * may be otherwise now, since a reset may have brought other firmware.
 	 */
 	unsigned long enablings;
-	/* How many requests of its own the card has answered. */
+	/* How many requests of a program's the card has answered here. What the
+	 * driver asks for itself says nothing of whether the card is of any use.
+	 */
 	unsigned long answers;
 	/* Woken by the card's interrupt, and when the card goes away. */
 	wait_queue_head_t answered;
