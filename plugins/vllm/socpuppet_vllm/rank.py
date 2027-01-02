@@ -70,9 +70,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from socpuppet.accelerator_host import status_name
 from socpuppet.errors import (
     AcceleratorError,
+    CardTooHot,
     CardWasReset,
     FabricNotReady,
     StaleHandle,
+    WorkloadCrashed,
 )
 from socpuppet.ops import Steps
 from socpuppet.regs import accelerator_response
@@ -504,6 +506,9 @@ class Rank:
 
 def _in_words(raised: Exception) -> str:
     """What was raised, in a few words, for the operator and the log."""
+    if isinstance(raised, (CardTooHot, WorkloadCrashed)):
+        # Their `detail` may be no step, and the runtime says which it is.
+        return str(raised)
     if isinstance(raised, AcceleratorError):
         status = status_name(raised.status)
         return f"the card answered {status}, detail {raised.detail}"

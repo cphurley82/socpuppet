@@ -380,7 +380,7 @@ What the user has to do depends on what their program keeps:
 |---|---|
 | Keeps nothing from run to run | `restart`, and run it again. |
 | Keeps something, such as a [key-value cache](tensor-engine.md#a-key-value-cache) | `restart`, and build it up again from the start: the conversation's tokens so far, once more through the model. |
-| Exports memory to other cards | Stop the other cards' runs, which [`finish_together`](../blade.md#the-collectives) does. Then load the group's programs again, on every card: `deactivate`, `unload` and `load`. |
+| Exports memory to other cards | Stop the other cards' runs, which [`finish_together`](../blade.md#the-collectives) does. Then load the group's programs again, on every card: `deactivate`, `unload` and `load`. 🧵 [PyTorch's backend](../torch-backend.md#when-a-card-fails) and [vLLM's plugin](../vllm-plugin.md#when-a-card-or-a-link-fails) do so by themselves. |
 | Crashes every time | Look at the step it names. It is a bug, and the dump is there to help find it. |
 
 - 🐧 **Under Linux both are the same**: the card's driver passes the answers on and does not read them.

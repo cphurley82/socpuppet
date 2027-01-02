@@ -46,8 +46,10 @@ from socpuppet_vllm.fabric import FabricRecord, Word, recorded
 from socpuppet_vllm.rank import ATTEMPTS, Rank, Run, StepFailed
 from socpuppet_vllm.vfio_user import open_card, the_fabric_up, the_grid_up
 
+from a_card_in_trouble import COOL, TOO_HOT
 from bad_images import with_a_damaged_firmware
 from card_programs import take_an_engine_of
+from socpuppet.accelerator_crash_dump import CrashDump
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import scripted_images
 from socpuppet.boards.guest_accelerator import serve_in_a_process
@@ -128,6 +130,24 @@ def busy_blade():
         tempfile.TemporaryDirectory(prefix="sp-") as directory,
         serve_in_a_process(
             directory, cards=len(IDS), scale_up=True, channels=1
+        ) as served,
+        the_fabric_up(served.sockets, IDS) as fabric,
+    ):
+        yield SimpleNamespace(directory=directory, fabric=fabric, served=served)
+
+
+@pytest.fixture
+def watched_blade():
+    """As `blade`, each card with two engines and with sensors."""
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_in_a_process(
+            directory,
+            cards=len(IDS),
+            scale_up=True,
+            engines=2,
+            errors=True,
+            telemetry=True,
         ) as served,
         the_fabric_up(served.sockets, IDS) as fabric,
     ):
@@ -326,6 +346,93 @@ class TestAStepWhoseRunsAreOfDifferentEntriesOfTheProgram:
 
         assert answered == [22, 22]
         assert [each[-3:] for each in group.entries_run] == [entries, entries]
+
+
+class TestWhenACardsEngineCrashesInTheMiddleOfAStep:
+    """🎓 The card contains it: it is not reset, and no other of its programs
+    is lost. An engine that is past mending is used no more."""
+
+    def test_the_step_is_done_all_the_same_on_another_engine(
+        self, watched_blade
+    ):
+        blade = watched_blade
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.as_the_unlucky_run_starts(
+                lambda: group.break_the_unlucky_cards_engine(blade)
+            )
+
+            assert group.adds_up(1, 2) == [3, 3]
+            assert group.engines_that_crashed() == [[], [0]]
+
+    def test_the_engine_is_used_no_more(self, watched_blade):
+        blade = watched_blade
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.as_the_unlucky_run_starts(
+                lambda: group.break_the_unlucky_cards_engine(blade)
+            )
+
+            group.adds_up(1, 2)
+
+            # 💡 The card says that a run crashed once it has reset the engine,
+            # and gives it up only if two more resets do not mend it either. The
+            # step went on without it meanwhile.
+            wait_until(lambda: group.retired_engines() == [0, 1])
+
+    def test_every_rank_runs_all_the_cards_held_again(self, watched_blade):
+        blade = watched_blade
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.adds_up_the_last_of(THREE_RUNS[:2])
+            group.as_the_unlucky_run_starts(
+                lambda: group.break_the_unlucky_cards_engine(blade)
+            )
+
+            answered = group.adds_up_the_last_of(THREE_RUNS, held=2)
+
+            assert answered == [11, 11]
+            assert group.engines_that_crashed() == [[], [0]]
+            assert_every_rank_ran_all_three_again(group)
+
+    def test_no_card_is_reset_for_it(self, watched_blade):
+        blade = watched_blade
+        with blade.fabric.tended(), a_group(blade) as group:
+            neighbours = group.each_card_loads(a_program_of_a_neighbours())
+            group.as_the_unlucky_run_starts(
+                lambda: group.break_the_unlucky_cards_engine(blade)
+            )
+
+            group.adds_up(1, 2)
+
+            assert group.engines_that_crashed() == [[], [0]]
+            # A card that was reset has forgotten every program.
+            group.each_card_still_has(neighbours)
+
+
+class TestWhenACardIsTooHot:
+    def test_the_step_fails_on_every_rank_and_says_which_card_and_why(
+        self, watched_blade
+    ):
+        blade = watched_blade
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.have_the_unlucky_card_at(TOO_HOT, blade)
+
+            with pytest.raises(
+                StepFailed,
+                match=f"card {UNLUCKY}: .*too hot",
+            ):
+                group.adds_up(1, 2)
+
+            assert group.ended == ["StepFailed"] * len(IDS)
+
+    def test_a_step_after_it_has_cooled_is_done(self, watched_blade):
+        blade = watched_blade
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.have_the_unlucky_card_at(TOO_HOT, blade)
+            with pytest.raises(StepFailed):
+                group.adds_up(1, 2)
+
+            group.have_the_unlucky_card_at(COOL, blade)
+
+            assert group.adds_up(3, 4) == [7, 7]
 
 
 class TestWhenTheProgramItselfFails:
@@ -547,6 +654,15 @@ def is_told_the_fabric_is_not_ready():
     raise FabricNotReady
 
 
+def a_program_of_a_neighbours():
+    """A program that does next to nothing: it answers with what it is given."""
+    program = Program()
+    output = program.scratch(LENGTH)
+    program.step(tensor_operations.COPY, [program.input(LENGTH)], output)
+    program.output(output)
+    return program
+
+
 def time_out():
     """A run fails, and only its rank knows."""
     raise TimeoutError
@@ -708,6 +824,57 @@ class Group:
     def ran_again(self):
         """How many runs each rank has done again, by rank."""
         return [rank.ran_again for rank in self._ranks]
+
+    def have_the_unlucky_card_at(self, celsius, blade):
+        """Have the unlucky rank's card so hot, and wait until it knows."""
+        blade.served.tell(f"celsius {UNLUCKY} {celsius}")
+        opened = self._opened[UNLUCKY]
+        wait_until(
+            lambda: (
+                opened.host.carry_out(opened.card.telemetry()).engines.celsius
+                == celsius
+            )
+        )
+
+    def break_the_unlucky_cards_engine(self, blade):
+        """Break the engine that the unlucky rank's next run is on, for good.
+        The program has none of its own, and a card whose engines are all idle
+        gives a run its first.
+
+        💡 The process says nothing of a line it has heard, and it hears them
+        in order: once it is as hot as the next one says, it has heard this.
+        """
+        blade.served.tell(f"break {UNLUCKY} 0")
+        self.have_the_unlucky_card_at(COOL + 1, blade)
+
+    def engines_that_crashed(self):
+        """The engine of each crash that each rank's card has dumped, by rank."""
+        return [
+            [
+                CrashDump.from_bytes(dump).engine
+                for dump in each.card.crash_dumps
+            ]
+            for each in self._opened
+        ]
+
+    def retired_engines(self):
+        """How many engines each rank's card uses no more, by rank."""
+        return [
+            each.host.carry_out(each.card.identify()).retired_engines
+            for each in self._opened
+        ]
+
+    def each_card_loads(self, program):
+        """Each card's handle for a program that is not the ranks', by rank."""
+        return [
+            each.host.carry_out(each.card.load(program.image()))
+            for each in self._opened
+        ]
+
+    def each_card_still_has(self, handles):
+        """Raises StaleHandle if a card has forgotten its one of `handles`."""
+        for each, handle in zip(self._opened, handles, strict=True):
+            each.host.carry_out(each.card.check(handle))
 
     def wait_for_the_reset(self):
         """Wait until the unlucky rank's card has been reset."""
