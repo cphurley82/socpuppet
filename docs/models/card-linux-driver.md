@@ -91,6 +91,7 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `look_at_the_users.py` | Shows two programs sharing a card at the console, as [the lab](../labs/channels.md#8-two-programs-under-linux-) has it; the second is `hold_a_card.py` |
 | `look_at_the_engines.py` | Shows [an engine for each of two users](#an-engine-of-ones-own) at Python's prompt, and none for a third |
 | `look_at_the_errors.py` | Shows [a card's errors](#the-cards-errors) at the console, and a card that dies, as [the lab](../labs/card-errors.md#10-linux-sees-to-it-) has it |
+| `look_at_a_crash.py` | Shows [a workload that crashes](#a-workload-that-crashes) at the console, and its dump in the kernel's collector, as [the lab](../labs/card-crashes.md#8-linux-keeps-the-dump-) has it |
 | `give_a_card_its_id.py` | Gives a card [its ID beside its users](#the-cards-id-beside-its-users), and everything that can be in the way of that |
 | `share_the_blade.py` | Has a fabric manager bring two cards up while a user of one has a run under way |
 | `hear_a_neighbour.py` | Has a card with data channels interrupt for a link to its neighbour |
@@ -513,7 +514,7 @@ Crash dump: engine 0 trapped at step 1, of 3 steps
 
 💡 **When there is no dump**, the line in the log ends before "its dump". The card's firmware may be from before there were any (`INTERFACE_VERSION` less than `EIGHTH`), the kernel may be built without the collector, there may have been no memory for the room, or a second engine crashed before the driver had taken the first one's.
 
-`tools/guest/outlive_a_crash.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_outlives_a_crash.py`.
+🧪 [The card crashes lab](../labs/card-crashes.md#8-linux-keeps-the-dump-) does this at the guest's console. `tools/guest/outlive_a_crash.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_outlives_a_crash.py`.
 
 ### How hot the card is
 

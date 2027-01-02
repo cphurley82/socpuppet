@@ -116,8 +116,8 @@ set_tests_properties(example_boot_from_flash
 # The labs of the blade (docs/labs/blade.md), of a card's boot
 # (docs/labs/card-boot.md), of its users (docs/labs/channels.md), of its
 # engines (docs/labs/card-engines.md), of its errors
-# (docs/labs/card-errors.md) and of the grid (docs/labs/grid.md), an engine that
-# crashes (docs/models/card-crashes.md) and a card that is too hot
+# (docs/labs/card-errors.md), of its crashes (docs/labs/card-crashes.md) and of
+# the grid (docs/labs/grid.md), and a card that is too hot
 # (docs/models/card-telemetry.md): each runs on 🎭 the stand-in for the cards'
 # firmware, so it needs no image.
 foreach(example blade_boot blade_fabric blade_mend blade_show card_boot
@@ -163,15 +163,16 @@ foreach(example linux_hello linux_on_the_drive linux_cable)
                                   LABELS "${label_${example}}")
 endforeach()
 
-# 🐧 The Linux steps of four labs, of a card's boot (docs/labs/card-boot.md),
+# 🐧 The Linux steps of five labs, of a card's boot (docs/labs/card-boot.md),
 # of its users (docs/labs/channels.md), of its engines
-# (docs/labs/card-engines.md) and of its errors (docs/labs/card-errors.md): a
-# QEMU guest whose driver has the card. Each is a second or two, but few builds
-# have what they need (libvfio-user, QEMU 10.1 and the guest), and without one
-# of them they count as skipped. So they run where the guest's own tests do, in
-# the dev test preset.
-foreach(example card_boot_linux card_engines_linux card_errors_linux
-                card_users_linux)
+# (docs/labs/card-engines.md), of its errors (docs/labs/card-errors.md) and of
+# its crashes (docs/labs/card-crashes.md): a QEMU guest whose driver has the
+# card. Each is a second or two, but few builds have what they need
+# (libvfio-user, QEMU 10.1 and the guest), and without one of them they count
+# as skipped. So they run where the guest's own tests do, in the dev test
+# preset.
+foreach(example card_boot_linux card_crashes_linux card_engines_linux
+                card_errors_linux card_users_linux)
   add_test(NAME example_${example}
     COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${PROJECT_SOURCE_DIR}/python
             ${SOCPUPPET_TEST_PYTHON} examples/${example}.py

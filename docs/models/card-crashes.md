@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Built so far: the card, 🧵 the runtime and 🐧 the card's Linux driver.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The card's firmware notices a crash, writes the dump, mends the engine and restarts the workload, be it the Zephyr firmware or 🎭 the stand-in for that. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. 🐧 The driver logs the crash, and hands its dump to the kernel's collector. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+✅ **Built: the card, 🧵 the runtime and 🐧 the card's Linux driver, and 🧪 [a lab](../labs/card-crashes.md) that crashes a workload on purpose.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The card's firmware notices a crash, writes the dump, mends the engine and restarts the workload, be it the Zephyr firmware or 🎭 the stand-in for that. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. 🐧 The driver logs the crash, and hands its dump to the kernel's collector. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -353,7 +353,7 @@ It is not one of the card's deaths, and does not count towards the three.
 
 ## 🧵 From Python
 
-`examples/card_crashes.py` is this in full, with a neighbour whose runs go on all the while:
+`examples/card_crashes.py` is this in full, with a neighbour whose runs go on all the while, and 🧪 [the card crashes lab](../labs/card-crashes.md) walks through it:
 
 ```bash
 uv run python examples/card_crashes.py
@@ -452,7 +452,7 @@ Each piece builds and is tested without the next.
 | 3 | ✅ **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, `card.crash_dumps`, a split model that is loaded again |
 | 4 | ✅ **The Zephyr firmware**, on cards with 🎭 tensor engines and with DSP engines | The Zephyr firmware's activations, and ✅ the DSP engine as for piece 2 | The suite of piece 2 |
 | 5 | ✅ **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |
-| 6 | 🧪 **The lab** | Piece 5 here | A workload crashed on purpose, its dump taken apart, and the workload brought back, under another's nose |
+| 6 | ✅ 🧪 **[The lab](../labs/card-crashes.md)** | Piece 5 here | A workload crashed on purpose, its dump taken apart, and the workload brought back, under another's nose |
 
 The DSP engine gets this with M80, whose row has the card's CPU notice an engine that hangs or crashes: the beat, the reset and `TRAPPED` are in ([its page](dsp-engine.md#when-the-firmware-goes-wrong)), and a section of its own for the dump is not.
 
