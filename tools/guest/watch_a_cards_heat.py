@@ -34,8 +34,18 @@ from read_a_cards_errors import (
     wait_until,
 )
 from read_a_cards_errors import Ask as AskForErrors
-from share_a_card import DRIVER, HOST, SOON, UNDER_WAY, users
+from share_a_card import (
+    DRIVER,
+    HOST,
+    NOBODY,
+    SOON,
+    UNDER_WAY,
+    User,
+    users,
+)
 
+from socpuppet.accelerator_telemetry import CardTelemetry, Sensor
+from socpuppet.errors import CardTooHot, NoTelemetry
 from socpuppet.regs import accelerator_rings, accelerator_telemetry
 from socpuppet.sysfs import DEVICES, SysfsFunction
 
@@ -290,6 +300,57 @@ def silent() -> None:
     say_of("silent, and then", "temp3_input")
 
 
+def telemetry_of(user: User) -> CardTelemetry:
+    """What the card's sensors say, for a program of Python's."""
+    return HOST.carry_out(user.card.telemetry())
+
+
+def why_no_telemetry(user: User) -> str:
+    """What the program is told of a card that says nothing of its heat."""
+    try:
+        return str(telemetry_of(user))
+    except NoTelemetry as error:
+        return str(error)
+
+
+def set_warning(user: User, sensor: Sensor, limit: float) -> str:
+    """What came of the program's asking for a limit."""
+    return what(lambda: HOST.carry_out(user.card.set_warning(sensor, limit)))
+
+
+def from_python() -> None:
+    """Have a program of Python's watch the card, and set its limits."""
+    wait_until_watched()
+    with users(1) as (spam,):
+        os.seteuid(NOBODY)
+        now = telemetry_of(spam)
+        refused = set_warning(spam, "engines", 80.0)
+        os.seteuid(0)
+        say("from Python", *(str(each) for each in now))
+        say("from Python, a limit by nobody", refused)
+        say(
+            "from Python, a limit",
+            set_warning(spam, "engines", 200.0),
+            set_warning(spam, "power", 74.5),
+            set_warning(spam, "engines", 80.0),
+        )
+        gets_to_82("from Python, past it")
+        ask_the_board(Ask.ENGINES_TOO_HOT)
+        wait_for(
+            "was too hot", lambda: telemetry_of(spam).engines.past_critical
+        )
+        try:
+            say("from Python, too hot", spam.job())
+        except CardTooHot as error:
+            say("from Python, too hot", f"was_refused {error.was_refused}")
+        cool_down()
+        ask_the_board(Ask.MEMORY_SILENT)
+        wait_for("was silent", lambda: telemetry_of(spam).memory.silent)
+        say("from Python, silent", str(telemetry_of(spam).memory.celsius))
+        ask_the_board(Ask.MEMORY_ANSWERS)
+        wait_for("answered", lambda: not telemetry_of(spam).memory.silent)
+
+
 def after_a_death() -> None:
     """Have the card die with nobody using it, once a limit is set.
 
@@ -320,6 +381,7 @@ def down() -> None:
     with users(1) as (spam,):
         have_it_given_up(spam)
         say_of("down, the readings", "temp1_input", "power1_input")
+        say("down, from Python", why_no_telemetry(spam))
         say_of("down, the alarms", "temp1_fault", "temp1_max_alarm")
         say_of("down, the alarms", "temp1_crit_alarm", "power1_max_alarm")
         say_of("down, the limits", "temp1_max", "temp1_max_hyst", "temp1_crit")
@@ -360,6 +422,7 @@ def no_sensors() -> None:
     with users(1) as (spam,):
         time.sleep(LOOKS_FOR)
         job = spam.job()
+        say("no sensors, from Python", why_no_telemetry(spam))
     counts = [each.name for each in COUNTS.glob("sensor_*")]
     say("no sensors", f"{the_folder()}, counts {sorted(counts)}; job {job}")
 
@@ -372,6 +435,7 @@ SCENES: dict[str, Callable[[], None]] = {
     "thirsty": thirsty,
     "too_hot": too_hot,
     "silent": silent,
+    "from_python": from_python,
     "after_a_death": after_a_death,
     "reset_beneath": reset_beneath,
     "down": down,

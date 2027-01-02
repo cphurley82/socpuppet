@@ -44,6 +44,7 @@ pytestmark = [pytestmark, pytest.mark.long]
 
 WATCHES_A_CARDS_HEAT = REPO / "tools" / "guest" / "watch_a_cards_heat.py"
 OF_THE_HEAT = "guest: heat: "
+NINTH = accelerator_identity.INTERFACE_VERSION_NINTH
 #: The card's numbers for its engines' sensor and its memory's.
 ENGINES, MEMORY = 1, 2
 #: Many looks of the card's firmware, and fewer than the driver waits for.
@@ -152,6 +153,12 @@ def scenes_of_heat(boots_from_host):
         "silent",
         boots_from_host=boots_from_host,
     )
+
+
+@pytest.fixture(scope="class")
+def scenes_from_python():
+    """The scenes of a card that a program of Python's watches."""
+    return of_the_stand_in("from_python", boots_from_host=False)
 
 
 @pytest.fixture(scope="class")
@@ -301,6 +308,74 @@ class TestACardWithSensorsInTheGuest:
         assert scenes_of_heat["silent, and then"] == ["temp3_input 42125"]
 
 
+def well(celsius, *, warning, critical):
+    """What hwmon has of a sensor that is well, for a program of Python's."""
+    return sp.CardTemperature(
+        celsius=celsius,
+        warning=warning,
+        highest_warning=None,
+        critical=critical,
+        hysteresis=5.0,
+        past_warning=False,
+        past_critical=False,
+        silent=False,
+    )
+
+
+@pytest.mark.platform(scope="class")
+class TestAProgramOfPythonsInTheGuest:
+    def test_is_told_how_hot_its_card_is_without_being_root(
+        self, scenes_from_python
+    ):
+        now = sp.CardTelemetry(
+            board=well(-5.5, warning=70.0, critical=85.0),
+            engines=well(45.5, warning=90.0, critical=100.0),
+            memory=well(42.125, warning=85.0, critical=95.0),
+            power=sp.CardPower(
+                watts=60.0,
+                warning=75.0,
+                highest_warning=None,
+                hysteresis=None,
+                past_warning=False,
+                silent=False,
+            ),
+            looks=None,
+        )
+
+        assert scenes_from_python["from Python"] == [str(each) for each in now]
+
+    def test_is_refused_a_limit_if_it_is_not_root(self, scenes_from_python):
+        assert scenes_from_python["from Python, a limit by nobody"] == [
+            "EACCES"
+        ]
+
+    def test_is_told_what_the_card_made_of_its_limit(self, scenes_from_python):
+        assert scenes_from_python["from Python, a limit"] == [
+            "95.0",
+            "74.5",
+            "80.0",
+        ]
+
+    def test_hears_of_the_limit_that_it_set(self, scenes_from_python):
+        assert without_their_numbers(
+            scenes_from_python["from Python, past it"]
+        ) == [
+            "SENSOR CORRECTED, engines at 82.0 C, its warning limit is 80.0 C"
+        ]
+
+    def test_is_refused_a_run_by_a_card_that_is_too_hot(
+        self, scenes_from_python
+    ):
+        assert scenes_from_python["from Python, too hot"] == [
+            "was_refused True"
+        ]
+
+    def test_has_no_reading_of_a_sensor_that_is_silent(
+        self, scenes_from_python
+    ):
+        assert scenes_from_python["from Python, silent"] == ["None"]
+
+
 @BOTH
 @pytest.mark.platform(scope="class")
 class TestAWarningLimitWrittenInTheGuest:
@@ -357,6 +432,10 @@ class TestACardWithSensorsInTheGuestThatIsDown:
             "temp1_crit_alarm ENODATA",
             "power1_max_alarm ENODATA",
         ]
+
+    def test_says_so_to_a_program_of_pythons(self, scenes_of_one_left_down):
+        (why,) = scenes_of_one_left_down["down, from Python"]
+        assert "recover()" in why
 
     def test_has_the_limits_that_it_will_have(self, scenes_of_one_left_down):
         assert scenes_of_one_left_down["down, the limits"] == [
@@ -516,6 +595,8 @@ class TestACardInTheGuestThatHwmonHasNothingOf:
         )
 
         assert scenes["no sensors"] == NO_SENSORS
+        (why,) = scenes["no sensors, from Python"]
+        assert "telemetry=True" in why
 
     def test_is_one_whose_firmware_is_from_before_there_were_any(self):
         from_before = firmware_that_speaks(
@@ -531,3 +612,5 @@ class TestACardInTheGuestThatHwmonHasNothingOf:
             "None, counts ['sensor_contained', 'sensor_corrected', "
             "'sensor_fatal']; job right"
         ]
+        (why,) = scenes["no sensors, from Python"]
+        assert f"version {NINTH}" in why
