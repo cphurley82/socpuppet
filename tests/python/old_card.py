@@ -4,6 +4,7 @@ say which version it is, for the tests of a host that asks for one.
 It is the stand-in for the firmware, made to say and do as the version before
 did. A reset can bring newer firmware, or older, so it is given a version for
 each time the card starts. It keeps what it is asked, for a test to look at.
+Nor does it know of sensors: on a card that has them, it never looks at one.
 """
 
 from collections import defaultdict
