@@ -127,6 +127,15 @@ class NoErrorReports(RuntimeError):
     """
 
 
+class NoTelemetry(RuntimeError):
+    """There is nothing to read of how hot a card is.
+
+    The card was described without `telemetry=True`, its firmware is not
+    looking at its sensors, or its driver does not read what they say: the
+    message says which, and what to do (docs/models/card-telemetry.md).
+    """
+
+
 class NoChannel(RuntimeError):
     """A user asked for a channel of a card's, and there is none to give.
 

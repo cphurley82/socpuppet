@@ -42,6 +42,7 @@ from socpuppet.accelerator_messages import (
     Response,
 )
 from socpuppet.accelerator_program import exports_memory, uses_the_link
+from socpuppet.accelerator_telemetry import CardTelemetry, TelemetryPage
 from socpuppet.arena import Arena
 from socpuppet.errors import (
     AcceleratorError,
@@ -204,6 +205,14 @@ class CardDriver(UserDriver, Protocol):
 
         Raises NoErrorReports if the card reports none, or if this driver
         does not read them.
+        """
+        ...
+
+    def telemetry(self) -> Steps[CardTelemetry]:
+        """What the card's sensors say.
+
+        Raises NoTelemetry if they say nothing, or if this driver does not
+        read them.
         """
         ...
 
@@ -904,6 +913,22 @@ class Card(CardUser):
         `errors=True`, and for one behind a driver that does not read them.
         """
         return (yield from self._driver.errors())
+
+    def telemetry(self) -> Steps[CardTelemetry]:
+        """How hot the card is, what it draws, and its limits.
+
+        The card's firmware looks at its sensors ten times a second and
+        writes what they say in registers, so this is a tenth of a second old at
+        the most (docs/models/card-telemetry.md). As with `errors`, asking
+        changes nothing and sends the card nothing, so a card that is too busy
+        to answer a request can be asked as well.
+
+        Raises NoTelemetry for a card that was described without
+        `telemetry=True`, for one that nobody has brought up since it was
+        reset, for one whose firmware is from before there was any, and for
+        one behind a driver that does not read it.
+        """
+        return (yield from self._driver.telemetry())
 
     @property
     def crash_dumps(self) -> tuple[bytes, ...]:
@@ -1932,6 +1957,7 @@ class PcieCardDriver(_PcieRings):
         #: once it has been enabled.
         self.boots_from_host = False
         self.boot_log = ""
+        self._telemetry = TelemetryPage(registers=registers)
         #: Where the card says who it is, if it has been asked.
         self._identity: HostBuffer | None = None
 
@@ -2172,6 +2198,10 @@ class PcieCardDriver(_PcieRings):
     def errors(self) -> Steps[CardErrors]:
         """What the card has said of its errors by now."""
         return (yield from self._health.errors())
+
+    def telemetry(self) -> Steps[CardTelemetry]:
+        """What the card's sensors say."""
+        return (yield from self._telemetry.read())
 
     def _read_the_images(self, images: ImageSource) -> CardImages:
         """What to boot the card with, read now if `images` is a function.

@@ -13,6 +13,11 @@ from socpuppet.accelerator_firmware import AcceleratorFirmware
 from socpuppet.accelerator_host import Card, CardChannel, Job
 from socpuppet.accelerator_messages import Identity
 from socpuppet.accelerator_program import Program
+from socpuppet.accelerator_telemetry import (
+    CardPower,
+    CardTelemetry,
+    CardTemperature,
+)
 from socpuppet.collectives import Communicator
 from socpuppet.components import (
     AcceleratorFrontend,
@@ -81,6 +86,7 @@ from socpuppet.errors import (
     NoChannel,
     NoEngine,
     NoErrorReports,
+    NoTelemetry,
     NvmeError,
     PcieError,
     SlirpUnavailable,
@@ -157,6 +163,9 @@ __all__ = [
     "CardImages",
     "CardKeepsDying",
     "CardMemoryError",
+    "CardPower",
+    "CardTelemetry",
+    "CardTemperature",
     "CardWasReset",
     "CardsDidNotBoot",
     "ChannelLost",
@@ -196,6 +205,7 @@ __all__ = [
     "NoChannel",
     "NoEngine",
     "NoErrorReports",
+    "NoTelemetry",
     "Ns16550",
     "NvmeError",
     "NvmeFrontend",

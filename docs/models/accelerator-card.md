@@ -778,7 +778,9 @@ An engine can hang or crash. The card then saves what may explain it, resets tha
 
 A card described with `errors=True, telemetry=True` has 🎭 **sensors**, stand-ins for the small chips that measure, for three temperatures and the power it draws, on an I2C bus of its CPU's. 🧵 `card.sensors.engines.celsius = 96.0` is how its engines get hot. Its frontend has a page of registers where the card's firmware writes what they say, for the host to read. Past a limit that the host can set the card says so, and past one of its own it stops its runs and takes no more until it has cooled. [The card's telemetry](card-telemetry.md) is the contract.
 
-🚧 Only 🎭 the stand-in for the firmware does this so far: `firmware=scripted_firmware().script`. The Zephyr firmware does not look at the sensors yet, and 🧵 the runtime does not read the page.
+🚧 Only 🎭 the stand-in for the firmware does this so far: `firmware=scripted_firmware().script`. The Zephyr firmware does not look at the sensors yet.
+
+🧵 `card.telemetry()` gives a host what the sensors say, in degrees and watts, [where the runtime works the card's registers itself](card-telemetry.md#-from-python).
 
 ## Test it
 
@@ -797,6 +799,7 @@ A card described with `errors=True, telemetry=True` has 🎭 **sensors**, stand-
 | Several engines on one card: runs at once, activations, every refusal, and in what order things happen, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_engines_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | What goes wrong with several engines at work: the record names the engine, only programs that use the link fail with it, and the worse of two reasons wins, on both firmwares | `uv run pytest tests/python/test_accelerator_engine_errors_contract.py` | the same |
 | What any firmware of a card with sensors has to do: looks, limits, a card that is too hot, a silent sensor, a stuck bus, on 🎭 the stand-in for it | `uv run pytest tests/python/test_accelerator_telemetry_contract.py` | the build |
+| 🧵 The runtime on a card with sensors, on 🎭 the stand-in for the firmware | `uv run pytest tests/python/test_accelerator_host_telemetry.py` | the build |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out

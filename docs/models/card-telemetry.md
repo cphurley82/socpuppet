@@ -1,6 +1,6 @@
 # The accelerator card's telemetry
 
-🚧 **The card's side of this is built, with 🎭 the stand-in for its firmware** (a script in the place of the card's CPU): the registers, the sensors on their bus, what the messages say of them, and a firmware that looks at them. 🐧 The kernel's driver reads what it says. The real firmware does not look at them yet, and 🧵 the runtime does not read it ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **The card's side of this is built, with 🎭 the stand-in for its firmware** (a script in the place of the card's CPU): the registers, the sensors on their bus, what the messages say of them, and a firmware that looks at them. 🐧 The kernel's driver reads what it says, and so does 🧵 the runtime where it works the card's registers itself. The real firmware does not look at them yet ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 ## What it stands for
 
@@ -194,7 +194,7 @@ It is an error, `SENSOR` and `CORRECTED`, once, with no reading. `STATE` has `FA
 Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one suite of tests, as they are to the errors.
 
 1. **Say it can**: `INTERFACE_VERSION` is `NINTH`. On a card whose frontend has no telemetry page, touch neither the page nor the bus.
-2. **Fill the page in before it says it is ready**: each sensor's `KIND` and its limits, with `VALID` clear until there is a reading.
+2. **Fill the page in before it says it is ready**: each sensor's `KIND` and its limits, `WARNING` last, with `VALID` clear until there is a reading. All of it comes before the first look is counted, so before `LOOKS` leaves 0. A reset clears the page, and a host tells by either that the firmware has started: a sensor whose `WARNING` is not 0 has its `KIND` and its other limits too, and once `LOOKS` is not 0 every sensor has.
 3. **Look at every sensor ten times a second**, whether or not runs are under way and whether or not a host has enabled the card.
 4. **Never wait for the bus.** The one loop that answers requests, stops runs and feeds the [watchdog](watchdog.md) takes the readings that are there and goes on. Zephyr's firmware has them fetched by a thread of its own, of lower priority than the loop, so the loop interrupts it and not the other way round. The stand-in, a single script, sends one byte each time round, and takes the bus to be stuck if a byte is not over in a millisecond: every sensor it has yet to ask in that look has missed it.
 5. **Give up on a sensor after three looks without an answer.** It then has a `FAULT`. Until then it keeps its last reading. A look that hears nothing from anybody is a look all the same, and `LOOKS` counts it. ⚠️ So has every sensor on the bus, if the bus itself is stuck. One that did not answer in the first look keeps its `FAULT` [until the card is reset](#a-sensor-that-does-not-answer), and one that answered then and fell silent later has a reading again as soon as it answers.
@@ -249,14 +249,15 @@ socpuppet_accel 0000:00:04.0: error 3: SENSOR CORRECTED, memory does not answer
 
 ## 🧵 From Python
 
-🚧 A sketch, of names that do not exist yet:
+✅ `card.telemetry()` is built. 🚧 The rest is a sketch, of names that do not exist yet:
 
 ```text
 board = accelerator(host=host, firmware=..., errors=True, telemetry=True)
 board.card.sensors.engines.celsius = 91.5             # 🎭 what the sensor will say
 
 now = yield from card.telemetry()                     # an sp.CardTelemetry; sp.NoTelemetry if it has none
-now.engines.celsius                                   # 91.5, or None if the sensor does not answer
+now.engines.celsius                                   # 91.5, or None if there is no reading
+now.engines.silent                                    # False: the sensor answers
 now.engines.past_warning                              # True
 now.engines.warning, now.engines.critical             # 90.0, 100.0
 now.power.watts                                       # 41.0
@@ -269,9 +270,11 @@ except sp.CardTooHot:                                 # an sp.AcceleratorError
     ...                                               # nothing is lost: wait, and run it again
 ```
 
+- ✅ **`card.telemetry()`** is for whoever has the card, and no channel has it. It reads registers and sends the card nothing, so a card that is too busy to answer says how hot it is all the same. `now.board`, `now.engines` and `now.memory` are each an `sp.CardTemperature` and `now.power` is an `sp.CardPower`, with every number in degrees or watts; `now.looks` is how many looks the card has had. Whether a reading is past a limit is the card's word, which the hysteresis is part of.
+- **`sp.NoTelemetry`** says why there is nothing to read: the card has no sensors, its firmware is from before there was telemetry, it was reset and nobody has brought it up yet, or it is behind Linux's driver, whose files the runtime does not read yet. 💡 Where there is no reading, the page has a 0. The runtime looks at `STATE` both before and after it reads one, so that neither a reset nor the card's first look in between makes that 0 a temperature.
 - ✅ **`card.errors()`** has the errors, with a fifth source: `counts.sensor.corrected`. A record prints as the driver's line does. The limit in it is the one in force when the record was read, since the record itself has none.
 - **The runtime does the driver's part** where it works the card's registers itself, and sets the limits again after each reset of its own.
-- **Under Linux** `card.telemetry()` reads hwmon's files, so it works for any user. `card.set_warning()` takes root there, and says so.
+- 🚧 **Under Linux** `card.telemetry()` will read [hwmon's files](#what-the-kernels-driver-has-to-do), so that it works for any user. Until it does, it raises `sp.NoTelemetry`. `card.set_warning()` takes root there, and says so.
 - **The runtime does not run a job again by itself** once the card has cooled. How long to wait is the user's to say.
 
 ## What it leaves out
