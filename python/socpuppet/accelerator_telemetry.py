@@ -84,8 +84,10 @@ class _Measured(NamedTuple):
 
     #: What a `CardTelemetry` calls it.
     name: str
-    #: What a line in a log calls it, which is hwmon's label for it too.
+    #: What a line in a log calls what it measures: hwmon's label for it too.
     label: str
+    #: What a line in a log calls the chip that measures it.
+    instrument: str
     unit: str
     kind: int = accelerator_telemetry.SENSOR_KIND_TEMPERATURE
 
@@ -104,10 +106,16 @@ class _Words(NamedTuple):
 
 #: The sensors that a card has, by their numbers.
 _SENSORS = (
-    _Measured("board", "board", "C"),
-    _Measured("engines", "engines", "C"),
-    _Measured("memory", "memory", "C"),
-    _Measured("power", "card", "W", accelerator_telemetry.SENSOR_KIND_POWER),
+    _Measured("board", "board", "the board's sensor", "C"),
+    _Measured("engines", "engines", "the engines' sensor", "C"),
+    _Measured("memory", "memory", "the memory's sensor", "C"),
+    _Measured(
+        "power",
+        "card",
+        "the power meter",
+        "W",
+        accelerator_telemetry.SENSOR_KIND_POWER,
+    ),
 )
 #: The number of each, by its name.
 _NUMBERS = {sensor.name: number for number, sensor in enumerate(_SENSORS)}
@@ -376,7 +384,7 @@ def _has(said: _Words, bit: int) -> bool:
 def what_it_said(number: int, reading: int | None) -> str:
     """What sensor `number` measures and said, for a line in a log."""
     if reading is None:
-        return f"{_measured(number).label} does not answer"
+        return f"{_measured(number).instrument} does not answer"
     return f"{_measured(number).label} at {with_unit(number, reading)}"
 
 
@@ -389,4 +397,4 @@ def _measured(number: int) -> _Measured:
     if number < len(_SENSORS):
         return _SENSORS[number]
     # A card of a later make may have more.
-    return _Measured("", f"sensor {number}", "")
+    return _Measured("", f"sensor {number}", f"sensor {number}", "")

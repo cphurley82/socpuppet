@@ -189,7 +189,7 @@ How to read it: the life of one temperature. Going right, each arrow is one erro
 
 ### A sensor that does not answer
 
-It is an error, `SENSOR` and `CORRECTED`, once, with no reading. `STATE` has `FAULT` and not `VALID`, its limits count as not crossed, and the card goes on. Once it answers again, `FAULT` clears and nothing is said, unless it has been silent since the firmware started. *Turned down*: stopping the card, as if a silent sensor were a hot one. That is safer for silicon and there is none here, and one bad joint would take a healthy card out of service. It is a fair thing to argue about.
+It is an error, `SENSOR` and `CORRECTED`, once, with no reading. Its line in a log names the chip and not what it measures, `the power meter does not answer`: the meter's label is `card`, and a card that does not answer is another matter. `STATE` has `FAULT` and not `VALID`, its limits count as not crossed, and the card goes on. Once it answers again, `FAULT` clears and nothing is said, unless it has been silent since the firmware started. *Turned down*: stopping the card, as if a silent sensor were a hot one. That is safer for silicon and there is none here, and one bad joint would take a healthy card out of service. It is a fair thing to argue about.
 
 **A sensor that is silent when the firmware starts stays at `FAULT` until the card is reset**, even if it answers later. 🎓 A driver sets its chip up once, as it starts: it writes the power meter's calibration then, and a meter without one reads 0 W. A chip that was not there to be set up may come back and answer, and what it says cannot be believed. The reset starts the firmware again, and with it the drivers.
 
@@ -246,7 +246,7 @@ It is an error, `SENSOR` and `CORRECTED`, once, with no reading. `STATE` has `FA
 ```text
 socpuppet_accel 0000:00:04.0: error 1: SENSOR CORRECTED, engines at 91.5 C, its warning limit is 90.0 C
 socpuppet_accel 0000:00:04.0: error 2: SENSOR CONTAINED, engines at 100.0 C, its critical limit is 100.0 C, hit channel 1, failed request 7 on engine 0
-socpuppet_accel 0000:00:04.0: error 3: SENSOR CORRECTED, memory does not answer
+socpuppet_accel 0000:00:04.0: error 3: SENSOR CORRECTED, the memory's sensor does not answer
 ```
 
 - **Which cards hwmon hears of.** The driver waits until `LOOKS` is not 0, which says that the firmware has looked, and takes each sensor whose `KIND` is the one in [the table](#what-is-measured). It looks for five seconds after it has taken the card over, and again after each reset of its own. On a card with data channels it then enables the control channel too, and with it [the event ring](card-errors.md#the-event-ring), for a card can get hot with nobody using it, and a program that waits for an alarm is to be woken all the same. Firmware that speaks less than `NINTH` never looks, so its card has no files, as a card with no telemetry page has none. *Turned down*: asking the card for its `INTERFACE_VERSION`. It takes a request on the control channel, which is not always the driver's, and the card would have to be enabled for it when nobody uses it.

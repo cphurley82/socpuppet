@@ -192,7 +192,7 @@ The memory is at 50 °C, and its sensor answers no more.
 Look 1: 50.0 °C. spam has 2 x 1 = 2.
 Look 2: 50.0 °C. spam has 2 x 2 = 4.
 Look 3: no reading. spam has 2 x 3 = 6.
-  error 1: SENSOR CORRECTED, memory does not answer
+  error 1: SENSOR CORRECTED, the memory's sensor does not answer
 Look 4: no reading. spam has 2 x 4 = 8.
 It answers again, and the memory is at 55 °C.
 The next look: 55.0 °C.
@@ -202,7 +202,7 @@ The next look: 55.0 °C.
 |---|---|
 | `Look 1: 50.0 °C.`, and `Look 2` | ⚠️ The sensor says nothing by now. The card keeps the last reading for two looks, in case it was only a hiccup, so a reading can be a little old |
 | `Look 3: no reading.` | At the third look in a row with no answer the card gives up on the sensor. In Python the reading is `None`, and never 0, which would be a temperature |
-| `SENSOR CORRECTED, memory does not answer` | Once, as with a limit |
+| `SENSOR CORRECTED, the memory's sensor does not answer` | Once, as with a limit |
 | `spam has 2 x 3 = 6.` | The card works on. One bad joint is no reason to take a healthy card away from everybody |
 | `The next look: 55.0 °C.` | It is believed again at once, and as with a card that has cooled, nobody is told |
 
@@ -254,10 +254,10 @@ The bus is well, for three looks.
   In 300 ms spam had 30 runs, the slowest in 0 us.
 The board's sensor holds on to the bus.
   In 300 ms spam had 30 runs, the slowest in 0 us.
-  error 1: SENSOR CORRECTED, board does not answer
-  error 2: SENSOR CORRECTED, engines does not answer
-  error 3: SENSOR CORRECTED, memory does not answer
-  error 4: SENSOR CORRECTED, card does not answer
+  error 1: SENSOR CORRECTED, the board's sensor does not answer
+  error 2: SENSOR CORRECTED, the engines' sensor does not answer
+  error 3: SENSOR CORRECTED, the memory's sensor does not answer
+  error 4: SENSOR CORRECTED, the power meter does not answer
 It lets go.
 The engines' sensor: 25.0 °C.
 ```
@@ -271,10 +271,10 @@ The bus is well, for three looks.
   In 299 ms spam had 29 runs, the slowest in 300 us.
 The board's sensor holds on to the bus.
   In 331 ms spam had 32 runs, the slowest in 500 us.
-  error 1: SENSOR CORRECTED, board does not answer
-  error 2: SENSOR CORRECTED, engines does not answer
-  error 3: SENSOR CORRECTED, memory does not answer
-  error 4: SENSOR CORRECTED, card does not answer
+  error 1: SENSOR CORRECTED, the board's sensor does not answer
+  error 2: SENSOR CORRECTED, the engines' sensor does not answer
+  error 3: SENSOR CORRECTED, the memory's sensor does not answer
+  error 4: SENSOR CORRECTED, the power meter does not answer
 It lets go.
 The engines' sensor: 25.0 °C.
 ```
@@ -286,7 +286,7 @@ These are times on the simulated clock, so they are the same on every machine, h
 | `The bus is well`, and how long the slowest run took | 🎭 The stand-in is a script, and takes no simulated time to think. The real firmware takes some hundreds of microseconds to notice a run, have an engine do it and answer |
 | `The board's sensor holds on to the bus.`, and the slowest run after it | About the same as before. A stuck bus costs a user nothing worth mentioning, and that is what the second thread is for |
 | `In … ms` | Three looks, as with a silent sensor, 100 ms apart by the card's own clock, and it takes the real firmware a little longer to be sure. It gives up on a look once it has slept for 30 ms of it, and the script does after a byte that is late by a millisecond |
-| Four records | One broken chip, and not one sensor is heard. ⚠️ `card` is the name of the power meter, which measures the whole card. The card itself is well, and has just said so |
+| Four records | One broken chip, and not one sensor is heard. The card itself is well, and has just said so |
 | `The engines' sensor: 25.0 °C.` | All of them are heard again once the one lets go |
 
 ⚠️ While no sensor is heard, nobody knows how hot the card is, and it works on all the same. [Whether it should](../models/card-telemetry.md#a-sensor-that-does-not-answer) is a fair thing to argue about.
@@ -382,7 +382,7 @@ OSError: [Errno 61] No data available
 # dmesg | grep -o "error [0-9].*"
 error 1: SENSOR CORRECTED, engines at 80.0 C, its warning limit is 80.0 C
 error 2: SENSOR CONTAINED, engines at 100.0 C, its critical limit is 100.0 C
-error 3: SENSOR CORRECTED, memory does not answer
+error 3: SENSOR CORRECTED, the memory's sensor does not answer
 ```
 
 | Look at | What you are looking at |

@@ -70,6 +70,8 @@ class Ask(enum.IntEnum):
     #: The memory's sensor does not answer, and answers again.
     MEMORY_SILENT = 0x9EED_0026
     MEMORY_ANSWERS = 0x9EED_0027
+    #: The power meter does not answer.
+    POWER_SILENT = 0x9EED_0028
 
 
 def the_folder() -> Path | None:
@@ -300,6 +302,13 @@ def silent() -> None:
     say_of("silent, and then", "temp3_input")
 
 
+def no_power_meter() -> None:
+    """Have the power meter fall silent, and stay so."""
+    before = the_log()
+    ask_the_board(Ask.POWER_SILENT)
+    say("no power meter", *new_in_the_log(before))
+
+
 def telemetry_of(user: User) -> CardTelemetry:
     """What the card's sensors say, for a program of Python's."""
     return HOST.carry_out(user.card.telemetry())
@@ -435,6 +444,7 @@ SCENES: dict[str, Callable[[], None]] = {
     "thirsty": thirsty,
     "too_hot": too_hot,
     "silent": silent,
+    "no_power_meter": no_power_meter,
     "from_python": from_python,
     "after_a_death": after_a_death,
     "reset_beneath": reset_beneath,

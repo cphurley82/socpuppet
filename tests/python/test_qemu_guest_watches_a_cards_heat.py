@@ -57,6 +57,7 @@ ENGINES_TOO_HOT = ASKS + 0x24
 THIRSTY = ASKS + 0x25
 MEMORY_SILENT = ASKS + 0x26
 MEMORY_ANSWERS = ASKS + 0x27
+POWER_SILENT = ASKS + 0x28
 #: What the two sensors that get hot say at first, and once it has cooled.
 COOL = [("engines", "celsius", 45.5), ("power", "watts", 60.0)]
 #: What each has the sensors say: which one, and what of it is set to what.
@@ -68,6 +69,7 @@ SAYS = {
     THIRSTY: [("power", "watts", 80.0)],
     MEMORY_SILENT: [("memory", "answers", False)],
     MEMORY_ANSWERS: [("memory", "answers", True)],
+    POWER_SILENT: [("power", "answers", False)],
 }
 
 
@@ -151,6 +153,7 @@ def scenes_of_heat(boots_from_host):
         "thirsty",
         "too_hot",
         "silent",
+        "no_power_meter",
         boots_from_host=boots_from_host,
     )
 
@@ -295,13 +298,20 @@ class TestACardWithSensorsInTheGuest:
     ):
         assert scenes_of_heat["silent, a program that waits hears"] == ["1"]
         assert without_their_numbers(scenes_of_heat["silent"]) == [
-            "SENSOR CORRECTED, memory does not answer"
+            "SENSOR CORRECTED, the memory's sensor does not answer"
         ]
         assert scenes_of_heat["silent, the files"] == [
             "temp3_input ENODATA",
             "temp3_fault 1",
             "temp3_max_alarm 0",
             "temp3_crit_alarm 0",
+        ]
+
+    def test_logs_a_silent_power_meter_as_that_and_not_as_a_dead_card(
+        self, scenes_of_heat
+    ):
+        assert without_their_numbers(scenes_of_heat["no power meter"]) == [
+            "SENSOR CORRECTED, the power meter does not answer"
         ]
 
     def test_has_a_reading_again_once_the_sensor_answers(self, scenes_of_heat):

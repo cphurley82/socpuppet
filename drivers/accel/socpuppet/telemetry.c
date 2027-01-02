@@ -44,22 +44,24 @@
 /* hwmon has power in millionths of a watt, and the card in thousandths. */
 #define SP_MICROWATTS		1000
 
-/* What each sensor is. hwmon numbers those of each type from 0 here, and from 1
- * in its files.
+/* What each sensor is. The label is of what it measures, and the instrument is
+ * the chip: a power meter that is silent is not a card that is. hwmon numbers
+ * those of each type from 0 here, and from 1 in its files.
  */
 static const struct {
 	const char *label;
+	const char *instrument;
 	enum hwmon_sensor_types type;
 	int channel;
 	u32 kind;
 } sp_sensors[SP_SENSORS] = {
-	[SP_SENSOR_BOARD] = { "board", hwmon_temp, 0,
+	[SP_SENSOR_BOARD] = { "board", "the board's sensor", hwmon_temp, 0,
 			      ACCELERATOR_TELEMETRY_SENSOR_KIND_TEMPERATURE },
-	[SP_SENSOR_ENGINES] = { "engines", hwmon_temp, 1,
+	[SP_SENSOR_ENGINES] = { "engines", "the engines' sensor", hwmon_temp, 1,
 				ACCELERATOR_TELEMETRY_SENSOR_KIND_TEMPERATURE },
-	[SP_SENSOR_MEMORY] = { "memory", hwmon_temp, 2,
+	[SP_SENSOR_MEMORY] = { "memory", "the memory's sensor", hwmon_temp, 2,
 			       ACCELERATOR_TELEMETRY_SENSOR_KIND_TEMPERATURE },
-	[SP_SENSOR_POWER] = { "card", hwmon_power, 0,
+	[SP_SENSOR_POWER] = { "card", "the power meter", hwmon_power, 0,
 			      ACCELERATOR_TELEMETRY_SENSOR_KIND_POWER },
 };
 
@@ -459,10 +461,10 @@ int sp_telemetry_say(struct sp_telemetry *telemetry, char *line, size_t size,
 
 	if (sensor >= SP_SENSORS || !telemetry->page)
 		return scnprintf(line, size, "its sensor %u", sensor);
-	n = scnprintf(line, size, "%s ", sp_sensors[sensor].label);
 	if (trouble == SP_IS_SILENT)
-		return n + scnprintf(line + n, size - n, "does not answer");
-	n += scnprintf(line + n, size - n, "at ");
+		return scnprintf(line, size, "%s does not answer",
+				 sp_sensors[sensor].instrument);
+	n = scnprintf(line, size, "%s at ", sp_sensors[sensor].label);
 	n += sp_sensor_say(line + n, size - n, sensor, reading);
 	/* From the card, whose sensors may not have been found yet. */
 	limit = sp_sensor_get(telemetry, sensor,

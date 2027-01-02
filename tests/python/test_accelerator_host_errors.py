@@ -1357,7 +1357,16 @@ class TestWhatARecordSays:
             ),
             (
                 sp.ErrorRecord(Event(4, SENSOR, CORRECTED, where=2)),
-                "error 4: SENSOR CORRECTED, memory does not answer",
+                "error 4: SENSOR CORRECTED, the memory's sensor does not answer",
+            ),
+            (
+                # Its label is `card`, and the card itself is well.
+                sp.ErrorRecord(Event(4, SENSOR, CORRECTED, where=3)),
+                "error 4: SENSOR CORRECTED, the power meter does not answer",
+            ),
+            (
+                sp.ErrorRecord(Event(4, SENSOR, CORRECTED, where=6)),
+                "error 4: SENSOR CORRECTED, sensor 6 does not answer",
             ),
             (
                 sp.ErrorRecord(
