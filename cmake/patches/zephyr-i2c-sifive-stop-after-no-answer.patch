@@ -1,0 +1,50 @@
+diff --git a/drivers/i2c/i2c_sifive.c b/drivers/i2c/i2c_sifive.c
+index 187f536c..ef283bcf 100644
+--- a/drivers/i2c/i2c_sifive.c
++++ b/drivers/i2c/i2c_sifive.c
+@@ -75,6 +75,23 @@ static inline bool i2c_sifive_busy(const struct device *dev)
+ 	return IS_SET(config, REG_STATUS, SF_STATUS_TIP);
+ }
+ 
++/* End a transfer that a device did not acknowledge, so that the bus is free. It
++ * is already if that was the transfer's last byte
++ */
++static void i2c_sifive_stop(const struct device *dev)
++{
++	const struct i2c_sifive_cfg *config = dev->config;
++
++	if (!IS_SET(config, REG_STATUS, SF_STATUS_BUSY)) {
++		return;
++	}
++
++	sys_write8(SF_CMD_STOP, I2C_REG(config, REG_COMMAND));
++
++	while (i2c_sifive_busy(dev)) {
++	}
++}
++
+ static int i2c_sifive_send_addr(const struct device *dev,
+ 				uint16_t addr,
+ 				uint16_t rw_flag)
+@@ -169,7 +186,12 @@ static int i2c_sifive_read_msg(const struct device *dev,
+ 	uint8_t command = 0U;
+ 
+ 	if (start) {
+-		i2c_sifive_send_addr(dev, addr, SF_TX_READ);
++		int rc = i2c_sifive_send_addr(dev, addr, SF_TX_READ);
++
++		if (rc != 0) {
++			LOG_ERR("I2C failed to read message\n");
++			return rc;
++		}
+ 	}
+ 
+ 	while (i2c_sifive_busy(dev)) {
+@@ -306,6 +328,7 @@ static int i2c_sifive_transfer(const struct device *dev,
+ 
+ 		if (rc != 0) {
+ 			LOG_ERR("I2C failed to transfer messages\n");
++			i2c_sifive_stop(dev);
+ 			return rc;
+ 		}
+ 	}

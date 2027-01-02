@@ -1337,8 +1337,18 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Where**: `drivers/i2c/i2c_sifive.c`, `i2c_sifive_write_msg` and `i2c_sifive_read_msg`, which each send a start and the address first, and `i2c_sifive_transfer`, which calls them for every message.
 - **What is wrong**: Zephyr's API has a message after the first go on with the transfer unless it is flagged `I2C_MSG_RESTART`. Two writes in one transaction, an address and then data, as many drivers send a register's address and its value, become two transfers, and the device takes the data's first bytes for an address. The driver also never looks at what sending a read's address returned.
 - **How to see it**: `tests/drivers/i2c/i2c_ram` with `CONFIG_I2C_RTIO=y` (twister's `drivers.i2c.ram.rtio`), with the patch taken out: `test_ram_rtio_write_with_transaction` reads back other bytes than it wrote.
-- **What we do**: `cmake/patches/zephyr-i2c-sifive-start-only-when-asked.patch`, on top of `zephyr-i2c-sifive-address-shifted.patch`, sends the start and the address before the first message, before one flagged `I2C_MSG_RESTART`, and before one after a message that stopped, and no other. `firmware/build.py` applies both to the clone. Not acted on: a read's address that is not acknowledged still goes unnoticed.
-- **Upstream fix**: the same, and a read that fails its address says so.
+- **What we do**: `cmake/patches/zephyr-i2c-sifive-start-only-when-asked.patch`, on top of `zephyr-i2c-sifive-address-shifted.patch`, sends the start and the address before the first message, before one flagged `I2C_MSG_RESTART`, and before one after a message that stopped, and no other. `firmware/build.py` applies both to the clone. A read's address that is not acknowledged is the next entry's.
+- **Upstream fix**: the same.
+- **Kind**: bug.
+- **When it lands**: drop the patch.
+
+### 📮 The SiFive I2C driver keeps the bus after a device that does not answer
+
+- **Where**: `drivers/i2c/i2c_sifive.c`, `i2c_sifive_transfer`, and `i2c_sifive_read_msg`, which throws away what `i2c_sifive_send_addr` returns.
+- **What is wrong**: a transfer that a device does not acknowledge returns `-EIO` and sends no stop, so the controller holds the bus until somebody's next transfer. Another controller on that bus would wait for ever. And a read whose address nobody acknowledges is not noticed: the driver reads on, and returns 0 with the 0xFF of a line that nobody pulls down.
+- **How to see it**: `tests/python/test_zephyr_reads_a_cards_sensors.py`, `test_the_bus_is_free_again`, with the patch taken out and `sensor_shell` built again for `socpuppet_accelerator`: the controller's status has `BUSY` after a sensor did not answer.
+- **What we do**: `cmake/patches/zephyr-i2c-sifive-stop-after-no-answer.patch`, on top of the two above, sends a stop when a message of a transfer fails, and has a read return the error of its address. `firmware/build.py` applies it to the clone.
+- **Upstream fix**: the same.
 - **Kind**: bug.
 - **When it lands**: drop the patch.
 

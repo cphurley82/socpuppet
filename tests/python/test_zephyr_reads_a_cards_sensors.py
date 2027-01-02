@@ -19,8 +19,10 @@ from socpuppet.boards.accelerator_card import (
     ENGINES_SENSOR,
     MEMORY_SENSOR,
     POWER_SENSOR,
+    SENSORS_BASE,
 )
 from socpuppet.boards.scripted_host import idle_host
+from socpuppet.regs import i2c_controller
 
 SENSOR_SHELL = "sensor_shell_socpuppet_accelerator.elf"
 #: Zephyr starts in a few milliseconds and answers a line in less. This
@@ -90,6 +92,17 @@ class TestWhenZephyrReadsASensorThatDoesNotAnswer:
 
         assert "Read failed" in said
         assert readings_in(said) == {}, said
+
+    def test_the_bus_is_free_again(self, firmware):
+        board = a_card_running_the_shell(firmware)
+        board.card.sensors.engines.answers = False
+
+        ask(board, f"sensor get {ENGINES} ambient_temp")
+
+        status = board.platform.peek32(
+            SENSORS_BASE + i2c_controller.STATUS, via=board.card.cpu.socket
+        )
+        assert not status & i2c_controller.STATUS_BUSY
 
 
 def a_card_running_the_shell(firmware):

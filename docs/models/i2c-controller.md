@@ -100,6 +100,6 @@ io_i2c: i2c@100f1000 {
 
 💡 The registers are written once, in `regs/i2c_controller.rdl`, and the logic is plain C++, `src/socpuppet/core/i2c_controller_logic.cpp`, with no simulation kernel: it carries out a command when told to, and says how many cycles it takes. The SystemC wrapper, `src/socpuppet/models/i2c_controller.h`, is a command device that waits those cycles first, from its own thread.
 
-📮 Zephyr's `i2c_sifive` had two faults that silicon would show as well: it sent a device's address unshifted, and it started every message of a transfer again. Two patches put them right, and [upstream.md](../upstream.md) has both.
+📮 Zephyr's `i2c_sifive` had three faults that silicon would show as well: it sent a device's address unshifted, it started every message of a transfer again, and it never let go of the bus after a device that did not answer. Three patches put them right, and [upstream.md](../upstream.md) has them all.
 
 Zephyr's own `tests/drivers/i2c/i2c_ram` passes against Python's RAM, its RTIO cases too (`tests/python/test_zephyr_peripheral_samples.py`, and twister). `tests/cpp/unit/i2c_controller_logic_test.cpp` holds the logic, `tests/cpp/platform/i2c_controller_test.cpp` the wrapper's time and thread, and `tests/python/test_i2c_controller.py` a script driving it as firmware would.
