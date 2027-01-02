@@ -34,7 +34,6 @@ from accelerator_mlp import (
 )
 from card_kinds import (
     CARD_KINDS,
-    KINDS_THAT_LOOK_AT_THEIR_SENSORS,
     STAND_IN,
     STAND_IN_FROM_HOST,
     ZEPHYR,
@@ -117,11 +116,6 @@ def a_card_runs(request, firmware):
         return value, board.platform
 
     run.firmware_name = FIRMWARE_NAMES[request.param]
-    run.interface_version = (
-        accelerator_identity.INTERFACE_VERSION_NINTH
-        if request.param in KINDS_THAT_LOOK_AT_THEIR_SENSORS
-        else accelerator_identity.INTERFACE_VERSION_EIGHTH
-    )
     return run
 
 
@@ -183,7 +177,10 @@ class TestWhenTheHostAsksAFreshCardWhatItHas:
     ):
         identity, _ = a_card_runs(lambda card: card.identify())
 
-        assert identity.interface_version == a_card_runs.interface_version
+        assert (
+            identity.interface_version
+            == accelerator_identity.INTERFACE_VERSION_NINTH
+        )
         assert identity.firmware_name == a_card_runs.firmware_name
         assert identity.firmware_version > 0
 

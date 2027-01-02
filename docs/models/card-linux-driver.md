@@ -565,7 +565,7 @@ with open("/sys/class/accel/accel0/device/hwmon/hwmon0/temp2_max_alarm") as alar
 
 💡 **Nobody has to use the card for it to be watched.** Once the firmware of a card with sensors is up, after the driver has taken it and after each reset, the driver enables the card's control channel by itself, and sets up the ring for its errors. ⚠️ A card with no [data channels](accelerator-frontend.md#channels) has only the one channel, which is for the program that opens it. So while no program has it enabled, its files say how hot it is, but an alarm wakes nobody and is no line in the log.
 
-💡 **When the files come.** The driver gives hwmon the card once its firmware has looked at the sensors for the first time, a moment after it has come up. So on a card that boots from its host they come after the boot. A card with no sensors, or with firmware from before there were any, has no files. If a `RESET` boots newer firmware, they come then. 🚧 The card's Zephyr firmware does not look at its sensors yet, and 🎭 the stand-in for it does.
+💡 **When the files come.** The driver gives hwmon the card once its firmware has looked at the sensors for the first time, a moment after it has come up. So on a card that boots from its host they come after the boot. A card with no sensors, or with firmware from before there were any, has no files. If a `RESET` boots newer firmware, they come then.
 
 `tools/guest/watch_a_cards_heat.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_watches_a_cards_heat.py`.
 

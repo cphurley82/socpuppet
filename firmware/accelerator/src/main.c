@@ -13,19 +13,24 @@
  *   2. If the host has disabled the channel, forget its activations and every
  *      program that was loaded on it, and say so. Disabling the control channel disables the
  *      card, and every channel.
- *   3. If the host has enabled it, find out where its rings are, and say
+ *   3. On a card with sensors, take what they say, and hold it against their
+ *      limits (sensors.c). The host may ask for a limit before it enables a
+ *      channel, and it is in force once that is ready.
+ *   4. If the host has enabled it, find out where its rings are, and say
  *      the channel is ready.
- *   4. On a card that reports its errors, see to its event ring in the same
+ *   5. On a card that reports its errors, see to its event ring in the same
  *      way, and look for errors. Look at the scale-up link on any (errors.c).
- *   5. Look at how each run that is under way goes. Answer it if it has ended,
+ *   6. Look at how each run that is under way goes. Answer it if it has ended,
  *      and have its tensor engine stop it if there is a reason to. If the engine
  *      has crashed, have it work again, and tell the host (crashes.c).
- *   6. Take one request from each channel that has one, in turn, do what it
+ *   7. Take one request from each channel that has one, in turn, do what it
  *      asks, and put a response in that channel's other ring. A run is only
  *      started, if the engine it is to have is free.
  *
  * That is one loop, and nothing in it waits for a run, which may take as long
  * as other cards make it. So whatever one user runs, the card hears the others.
+ * Nor does it wait for a sensor: a thread of its own asks those, while the loop
+ * sleeps.
  *
  * python/socpuppet/accelerator_firmware.py in socpuppet is the same
  * firmware as a Python script, which stands in for this one where there
@@ -55,7 +60,7 @@ const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port
  * that goes down under one. The kernel makes at least a tick of it. */
 #define A_MOMENT            K_USEC(1)
 /* How long it sleeps at most on a card whose watchdog is on. */
-#define UNTIL_THE_NEXT_FEED K_MSEC(WATCHDOG_WAITS_MS / 4)
+#define UNTIL_THE_NEXT_FEED K_MSEC(UNTIL_THE_NEXT_FEED_MS)
 
 /* The most responses a channel can be owed that have no room in its ring. While
  * there are any no request of its is begun, so they are of the runs that were
@@ -382,16 +387,42 @@ static void hear(uint32_t number)
 	}
 }
 
+/* Sleeps until the frontend has something to say, or for `patience`. Returns what
+ * accelerator_frontend_wait() does. */
+static uint32_t sleep_until_something_happens(k_timeout_t patience)
+{
+	static int64_t woke;
+
+	if (!sensors_are_there()) {
+		return accelerator_frontend_wait(card_frontend, patience);
+	}
+	int64_t since = k_uptime_ticks();
+
+	/* A host that asks for more all the time would end a wait at once, so this is
+	 * a sleep that nothing ends. */
+	if (K_TIMEOUT_EQ(patience, K_NO_WAIT)) {
+		k_sleep(K_TICKS(sensors_need(since - woke)));
+	}
+	uint32_t heard = accelerator_frontend_wait(card_frontend, patience);
+
+	woke = k_uptime_ticks();
+	sensors_were_given(woke - since);
+	return heard;
+}
+
+/* How long the loop sleeps at most with nothing to do: for ever, or until its
+ * watchdog is due to be fed or its sensors to be looked at, which is sooner. */
+static k_timeout_t with_nothing_to_do(void)
+{
+	if (sensors_are_there()) {
+		return K_TICKS(MAX(sensors_can_wait(), 0));
+	}
+	return errors_are_reported() ? UNTIL_THE_NEXT_FEED : K_FOREVER;
+}
+
 int main(void)
 {
 	errors_start();
-
-	/* How long the firmware waits to be told of something: for ever, or
-	 * until its watchdog is due to be fed, but while there is something it
-	 * has not finished. */
-	const k_timeout_t with_nothing_to_do =
-		errors_are_reported() ? UNTIL_THE_NEXT_FEED : K_FOREVER;
-	k_timeout_t patience = with_nothing_to_do;
 
 	accelerator_frontend_say_running(card_frontend);
 	programs_start(accelerator_frontend_memory_size(card_frontend));
@@ -401,26 +432,34 @@ int main(void)
 	 * this is. */
 	scale_up_port_train(card_port, accelerator_frontend_serial_number(card_frontend));
 
+	sensors_start();
+
 	uint32_t count = 1 + accelerator_frontend_channels(card_frontend);
+	/* How long the firmware waits to be told of something. */
+	k_timeout_t patience = with_nothing_to_do();
 
 	for (;;) {
 		errors_listen();
 
-		uint32_t heard = accelerator_frontend_wait(card_frontend, patience);
+		uint32_t heard = sleep_until_something_happens(patience);
 
 		watchdog_feed();
-		patience = with_nothing_to_do;
 		for (uint32_t number = 0; number < count; number++) {
 			if ((heard & BIT(number)) != 0) {
 				hear(number);
 			}
 		}
+		/* Before a channel is ready: the host may have asked for its limits
+		 * before it enabled that. */
+		sensors_look();
 		open_the_enabled();
 		if ((heard & ACCELERATOR_FRONTEND_EVENT_RING) != 0) {
 			errors_hear();
 		}
 		errors_look_at_the_memory();
 		errors_look_at_the_link();
+
+		patience = with_nothing_to_do();
 
 		bool got_on = look_at_the_engines();
 		/* It moves as engines are given out, and each channel has one
@@ -431,7 +470,9 @@ int main(void)
 			uint32_t number = (first + turn) % count;
 
 			got_on |= get_on_with(number);
-			if (channels[number].kept_count != 0) {
+			/* Nothing interrupts it for room in a ring, nor for the
+			 * abort of a request that has to wait. */
+			if (channels[number].kept_count != 0 || channels[number].has_taken) {
 				patience = A_MOMENT;
 			}
 		}

@@ -36,6 +36,10 @@
 #define ANYTHING_OF_EVENTS                                                                         \
 	(ACCELERATOR_FRONTEND_EVENT_STATUS_ENABLED | ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED)
 
+/* And of the whole card, whose bits are among its control channel's. A card with
+ * no sensors never sets it. */
+#define ANYTHING_OF_THE_CARD ACCELERATOR_FRONTEND_STATUS_WARNING_ASKED
+
 /* A bit for each channel a card may have, and one for the event ring, as
  * INTERRUPTING has them. */
 #define EVERYONE (ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_MASK | ACCELERATOR_FRONTEND_EVENT_RING)
@@ -102,18 +106,23 @@ uint32_t accelerator_frontend_engines(const struct device *dev)
 	return MAX(engines, 1);
 }
 
-/* Has each of `who`, a bit for each, interrupt for `what` of its status and
- * nothing else. */
-static void interrupt_for(const struct device *dev, uint32_t who, uint32_t what)
+/* Has each of `who`, a bit for each, interrupt for anything that the firmware
+ * waits for, if it `may`, and for nothing if not. */
+static void interrupt_for(const struct device *dev, uint32_t who, bool may)
 {
 	uint32_t channels = who & ~ACCELERATOR_FRONTEND_EVENT_RING;
 
 	if (channels != who) {
-		set(dev, ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE, what & ANYTHING_OF_EVENTS);
+		set(dev, ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE, may ? ANYTHING_OF_EVENTS : 0);
 	}
 	for (; channels != 0; channels &= channels - 1) {
-		set_of(dev, find_lsb_set(channels) - 1,
-		       ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE, what);
+		uint32_t channel = find_lsb_set(channels) - 1;
+		uint32_t what = ANYTHING;
+
+		if (channel == ACCELERATOR_FRONTEND_CONTROL_CHANNEL) {
+			what |= ANYTHING_OF_THE_CARD;
+		}
+		set_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE, may ? what : 0);
 	}
 }
 
@@ -126,7 +135,7 @@ uint32_t accelerator_frontend_wait(const struct device *dev, k_timeout_t timeout
 	 * something to say even so, or by now, the line is high as soon as
 	 * this is written, and the handler notes it again.
 	 */
-	interrupt_for(dev, k_event_clear(&data->heard, EVERYONE), ANYTHING);
+	interrupt_for(dev, k_event_clear(&data->heard, EVERYONE), true);
 
 	uint32_t heard = k_event_wait(&data->heard, EVERYONE | WOKEN, false, timeout);
 
@@ -148,7 +157,7 @@ static void accelerator_frontend_isr(const struct device *dev)
 	struct accelerator_frontend_data *data = dev->data;
 	uint32_t interrupting = get(dev, ACCELERATOR_FRONTEND_INTERRUPTING);
 
-	interrupt_for(dev, interrupting, 0);
+	interrupt_for(dev, interrupting, false);
 	k_event_post(&data->heard, interrupting);
 }
 
@@ -244,6 +253,34 @@ void accelerator_frontend_set_response_tail(const struct device *dev, uint32_t c
 	set_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL, tail);
 }
 
+bool accelerator_frontend_has_telemetry(const struct device *dev)
+{
+	return (get(dev, ACCELERATOR_FRONTEND_CONTROL) & ACCELERATOR_FRONTEND_CONTROL_TELEMETRY) !=
+	       0;
+}
+
+uint32_t accelerator_frontend_get_telemetry(const struct device *dev, uint32_t offset)
+{
+	return get(dev, ACCELERATOR_FRONTEND_SIZE + offset);
+}
+
+void accelerator_frontend_set_telemetry(const struct device *dev, uint32_t offset, uint32_t value)
+{
+	set(dev, ACCELERATOR_FRONTEND_SIZE + offset, value);
+}
+
+bool accelerator_frontend_warning_was_asked(const struct device *dev)
+{
+	if ((get(dev, ACCELERATOR_FRONTEND_STATUS) & ACCELERATOR_FRONTEND_STATUS_WARNING_ASKED) ==
+	    0) {
+		return false;
+	}
+	/* Acknowledged before anybody reads the limits, so that one that is asked
+	 * for meanwhile is heard the next time. */
+	set(dev, ACCELERATOR_FRONTEND_STATUS, ACCELERATOR_FRONTEND_STATUS_WARNING_ASKED);
+	return true;
+}
+
 bool accelerator_frontend_reports_errors(const struct device *dev)
 {
 	return (get(dev, ACCELERATOR_FRONTEND_CONTROL) & ACCELERATOR_FRONTEND_CONTROL_ERRORS) != 0;
@@ -331,7 +368,7 @@ static int accelerator_frontend_init(const struct device *dev)
 			      (accelerator_frontend_reports_errors(dev)
 				       ? ACCELERATOR_FRONTEND_EVENT_RING
 				       : 0),
-		      ANYTHING);
+		      true);
 
 	return 0;
 }

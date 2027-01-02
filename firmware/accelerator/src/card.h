@@ -269,6 +269,10 @@ const struct work *runs_work_on(const struct program *program);
  * link. Returns whose work the one on the engine with the lowest number is, or
  * NULL if none fails. It is good until that run ends. */
 const struct work *runs_cut_off(bool is_up);
+/* The card has got too hot: every run that an engine is on fails by it. Returns
+ * whose work the one on the engine with the lowest number is, or NULL if there is
+ * none. It is good until that run ends. */
+const struct work *runs_fail_by_the_heat(void);
 /* What came of a look at an engine. */
 enum look {
 	/* There is nothing to do but to look again. */
@@ -351,10 +355,43 @@ void errors_report_the_crash(const struct crash *crash);
  * it was the last, and the card reports its errors: the card has died. */
 void errors_report_a_retirement(uint32_t number, bool was_the_last);
 
+/* Reports that sensor `number` has crossed a limit, or is silent, and what it
+ * says, or ACCELERATOR_EVENT_READING_NONE. It has hit the work `hit`, or NULL. */
+void errors_report_a_sensor(uint32_t number, uint32_t severity, uint32_t reading,
+			    const struct work *hit);
+
+/* sensors.c: how hot the card is, and how much power it draws. */
+/* Finds out whether this card has sensors, and if it does, says so in its
+ * telemetry page and starts the thread that asks them. */
+void sensors_start(void);
+bool sensors_are_there(void);
+/* Takes what there is to take of a look at the sensors, and of the limits that
+ * the host asks for, and waits for nothing. Begins the next look when it is
+ * time. */
+void sensors_look(void);
+/* Whether the first look is over: no run may begin before. A card with no sensors
+ * has nothing to look at. */
+bool sensors_have_looked(void);
+/* Whether the card is past a critical limit: it does no runs. */
+bool sensors_say_it_is_too_hot(void);
+/* The sensors are asked only while the loop sleeps, so these three are between it
+ * and them, in ticks. */
+/* The loop has slept for so many. */
+void sensors_were_given(int64_t ticks);
+/* How many it may sleep before sensors_look() has something to do, on a card with
+ * sensors. None if that is not more than 0. */
+int64_t sensors_can_wait(void);
+/* How many it is to sleep though it has more to do, if it has been at work for so
+ * many: 0 unless a look has gone on for long. */
+int64_t sensors_need(int64_t worked);
+
 /* watchdog.c: the end of a card whose firmware hangs. */
 /* How long the watchdog waits to be fed. It is long beside anything the
  * firmware does without feeding it, and short beside a host's patience. */
 #define WATCHDOG_WAITS_MS 1000
+
+/* How long the loop sleeps at most, to feed it in time. */
+#define UNTIL_THE_NEXT_FEED_MS (WATCHDOG_WAITS_MS / 4)
 /* Starts it, on a card that reports its errors. */
 void watchdog_start(void);
 /* Says that the firmware gets on with its work. Does nothing if the watchdog

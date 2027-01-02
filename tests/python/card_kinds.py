@@ -22,9 +22,9 @@ CARD_KINDS = (STAND_IN, STAND_IN_FROM_HOST, ZEPHYR, ZEPHYR_FROM_HOST)
 KINDS_WITH_A_CPU = (ZEPHYR, ZEPHYR_FROM_HOST)
 #: Those whose firmware contains a crash (docs/models/card-crashes.md).
 KINDS_THAT_CONTAIN_A_CRASH = CARD_KINDS
-#: 🚧 And those whose firmware looks at the card's sensors
-#: (docs/models/card-telemetry.md), which the Zephyr application's will do too.
-KINDS_THAT_LOOK_AT_THEIR_SENSORS = (STAND_IN, STAND_IN_FROM_HOST)
+#: Those whose firmware looks at the card's sensors
+#: (docs/models/card-telemetry.md).
+KINDS_THAT_LOOK_AT_THEIR_SENSORS = CARD_KINDS
 
 
 def programs_of(kind, firmware, *, from_rom=False):

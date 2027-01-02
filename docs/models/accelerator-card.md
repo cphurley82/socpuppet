@@ -441,7 +441,7 @@ A card can be made with no flash, the memory that keeps its contents with the po
 - **The loader**, a small program whose one job is to fetch bigger ones. The ROM takes it from the host.
 - **The firmware**, which the loader then asks the host for.
 
-💡 A bigger firmware takes longer to start, since the loader works out a CRC (explained below) of every byte, with a CPU that does ten instructions in a microsecond: 1.8 ms for each kilobyte. With the firmware's 29 KB, a program that exports a megabyte is loaded 98 ms after power-on. That was measured, and the tests allow 150 ms.
+💡 A bigger firmware takes longer to start, since the loader works out a CRC (explained below) of every byte, with a CPU that does ten instructions in a microsecond: 1.8 ms for each kilobyte. The firmware's 39 KB are up 76 ms after power-on, and a program that exports a megabyte is loaded 116 ms after it. Those were measured, and the tests allow the second 150 ms.
 
 Each crosses as a [boot image](boot-image.md): the program's bytes behind a short header with a CRC, a sum that shows up damage. How far the card has got is its **stage**: `STARTING` until its ROM has spoken, and then `ROM`, `LOADER` and `FIRMWARE`. 🧪 [The card boot lab](../labs/card-boot.md) is a session with such a card, booted well and badly. What passes between the two sides, register by register, is on [the frontend's page](accelerator-frontend.md#a-boot-from-the-host). This section is what a host's program sees of it, which is one more argument:
 
@@ -780,7 +780,7 @@ An engine can hang or crash. The card then saves what may explain it, resets tha
 
 A card described with `errors=True, telemetry=True`, on those boards too, has 🎭 **sensors**, stand-ins for the small chips that measure, for three temperatures and the power it draws, on an I2C bus of its CPU's. 🧵 `card.sensors.engines.celsius = 96.0` is how its engines get hot. Its frontend has a page of registers where the card's firmware writes what they say, for the host to read. Past a limit that the host can set the card says so, and past one of its own it stops its runs and takes no more until it has cooled. [The card's telemetry](card-telemetry.md) is the contract.
 
-🚧 Only 🎭 the stand-in for the firmware does this so far: `firmware=scripted_firmware().script`. The Zephyr firmware does not look at the sensors yet.
+The Zephyr firmware does this, and so does 🎭 its stand-in.
 
 🧵 From Python, `card.telemetry()` is what the sensors say, in degrees and watts, and `card.set_warning("engines", 80.0)` moves a warning limit. A run that the card is too hot for raises `sp.CardTooHot`. `examples/card_too_hot.py` shows all three. The first two work [where the runtime works the card's registers itself](card-telemetry.md#-from-python), and 🚧 not through Linux's driver yet, which has both [in files](card-linux-driver.md#how-hot-the-card-is).
 
@@ -800,8 +800,8 @@ A card described with `errors=True, telemetry=True`, on those boards too, has �
 | 🧵 The runtime on a card whose engines crash, on 🎭 the stand-in for the firmware | `uv run pytest tests/python/test_accelerator_host_crashes.py` | the build |
 | Several engines on one card: runs at once, activations, every refusal, and in what order things happen, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_engines_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | What goes wrong with several engines at work: the record names the engine, only programs that use the link fail with it, and the worse of two reasons wins, on both firmwares | `uv run pytest tests/python/test_accelerator_engine_errors_contract.py` | the same |
-| What any firmware of a card with sensors has to do: looks, limits, a card that is too hot, a silent sensor, a stuck bus, on 🎭 the stand-in for it | `uv run pytest tests/python/test_accelerator_telemetry_contract.py` | the build |
-| 🧵 The runtime on a card with sensors, on 🎭 the stand-in for the firmware | `uv run pytest tests/python/test_accelerator_host_telemetry.py` | the build |
+| What any firmware of a card with sensors has to do: looks, limits, a card that is too hot, a silent sensor, a stuck bus, on each kind of card | `uv run pytest tests/python/test_accelerator_telemetry_contract.py` | the build, `uv run firmware/build.py zephyr` |
+| 🧵 The runtime on a card with sensors, on each kind of card | `uv run pytest tests/python/test_accelerator_host_telemetry.py` | the same |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out

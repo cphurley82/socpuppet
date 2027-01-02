@@ -263,7 +263,7 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_SERIAL_NUMBER,
 		 accelerator_frontend_serial_number(card_frontend));
 	put_word(at, ACCELERATOR_IDENTITY_INTERFACE_VERSION,
-		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_EIGHTH);
+		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_NINTH);
 	if (link.assigned) {
 		put_word(at, ACCELERATOR_IDENTITY_ACCELERATOR_ID,
 			 link.accelerator_id | ACCELERATOR_IDENTITY_ACCELERATOR_ID_ASSIGNED);

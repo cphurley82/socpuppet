@@ -1,6 +1,6 @@
 # The accelerator card's telemetry
 
-🚧 **The card's side of this is built, with 🎭 the stand-in for its firmware** (a script in the place of the card's CPU): the registers, the sensors on their bus, what the messages say of them, and a firmware that looks at them. 🐧 The kernel's driver reads what it says, and so does 🧵 the runtime where it works the card's registers itself. The real firmware does not look at them yet ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+✅ **The card's side of this is built**, in the Zephyr firmware and in 🎭 its stand-in, a script in the place of the card's CPU: the registers, the sensors on their bus, what the messages say of them, and a firmware that looks at them. 🐧 The kernel's driver reads what it says, and so does 🧵 the runtime where it works the card's registers itself. 🚧 The runtime under Linux and the lab are left ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 ## What it stands for
 
@@ -119,7 +119,7 @@ The host writes `WARNING_ASKED` and reads the rest. The card's CPU has the same 
 | An error's source | `SENSOR` | 5 |
 | An [error's record](card-errors.md#what-a-record-says) | `WHERE` | for a `SENSOR`, the sensor's number |
 | | `READING` | for a `SENSOR`, the word at `0x1C`: what it said, or `0x80000000` if it said nothing. For an `ENGINE` the same word is [`DUMP`](card-crashes.md#what-the-card-says). |
-| The identity's `INTERFACE_VERSION` | ✅ `NINTH` | 9. It says as well that the firmware does all that `EIGHTH` does. 🎭 The stand-in firmware says it. 🚧 The Zephyr firmware does not yet |
+| The identity's `INTERFACE_VERSION` | ✅ `NINTH` | 9. It says as well that the firmware does all that `EIGHTH` does. The Zephyr firmware says it, and so does 🎭 its stand-in |
 
 `NINTH` says that the firmware knows these words, and it says so on every card. Whether the card has sensors is for `TELEMETRY` to say. Firmware from before leaves every `KIND` at `NONE` and the host sees no sensors, which is the truth: nobody is looking at them.
 
@@ -195,12 +195,12 @@ It is an error, `SENSOR` and `CORRECTED`, once, with no reading. `STATE` has `FA
 
 ## What the firmware has to do
 
-Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one suite of tests, as they are to the errors.
+✅ Both firmwares, the Zephyr one and 🎭 its stand-in, do this, and are held to it by one suite of tests, `tests/python/test_accelerator_telemetry_contract.py`, as they are to the errors.
 
 1. **Say it can**: `INTERFACE_VERSION` is `NINTH`. On a card whose frontend has no telemetry page, touch neither the page nor the bus.
 2. **Fill the page in before it says it is ready**: each sensor's `KIND` and its limits, `WARNING` last, with `VALID` clear until there is a reading. All of it comes before the first look is counted, so before `LOOKS` leaves 0. A reset clears the page, and a host tells by either that the firmware has started: a sensor whose `WARNING` is not 0 has its `KIND` and its other limits too, and once `LOOKS` is not 0 every sensor has.
 3. **Look at every sensor ten times a second**, whether or not runs are under way and whether or not a host has enabled the card.
-4. **Never wait for the bus.** The one loop that answers requests, stops runs and feeds the [watchdog](watchdog.md) takes the readings that are there and goes on. Zephyr's firmware has them fetched by a thread of its own, of lower priority than the loop, so the loop interrupts it and not the other way round. The stand-in, a single script, sends one byte each time round, and takes the bus to be stuck if a byte is not over in a millisecond: every sensor it has yet to ask in that look has missed it.
+4. **Never wait for the bus.** The one loop that answers requests, stops runs and feeds the [watchdog](watchdog.md) takes the readings that are there and goes on. Zephyr's firmware has them fetched by a thread of its own, of lower priority than the loop, so the loop interrupts it and not the other way round. The stand-in, a single script, sends one byte each time round, and takes the bus to be stuck if a byte is not over in a millisecond: every sensor it has yet to ask in that look has missed it. Zephyr's loop gives a look up once it has slept for 30 ms of it. Only the loop's sleep counts, because that is all the time that the other thread gets. So a sensor is not taken to be silent because the loop was busy: a `LOAD` of a big program can hold it up for longer than a look takes. 💡 A host that always has another request waiting would leave the other thread no time at all. So once a look has gone on for 10 ms, the loop sleeps each time round until it is over: for a tenth of the time that it was at work since it last slept, but at least a tick of the kernel's, 100 µs, and at most 10 ms. Nothing that the host does ends that sleep.
 5. **Give up on a sensor after three looks without an answer.** It then has a `FAULT`. Until then it keeps its last reading. A look that hears nothing from anybody is a look all the same, and `LOOKS` counts it. ⚠️ So has every sensor on the bus, if the bus itself is stuck. One that did not answer in the first look keeps its `FAULT` [until the card is reset](#a-sensor-that-does-not-answer), and one that answered then and fell silent later has a reading again as soon as it answers.
 6. **In each look, and in this order**: write `READING`, then `STATE`, then report what was crossed, then stop the runs if a critical limit was, and last add one to `LOOKS`. So a host that has heard of an error finds the page saying the same.
 7. **Take a new `WARNING_ASKED` at its interrupt**: work out the nearest limit that makes sense, write it to `WARNING`, and compare the last reading with it at once. A reading that is past the new limit and was not past the old one has crossed it, and is reported. One that was past the old limit and is below the new is back only if it is below by the hysteresis.
@@ -208,10 +208,12 @@ Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one su
 
 💡 The watchdog is fed by the loop, as before, and knows nothing of sensors. A stuck bus is a `FAULT` and no hang.
 
-⚠️ Two things about Zephyr's drivers, for the piece that uses them:
+⚠️ **While the firmware is at one request, it does not look.** A `LOAD` that has it clear 16 MB is 0.6 s with no look, in which the card may get as hot as it likes. The loop is the only one that decides, and it is busy. With several such requests in a row it looks between two of them.
 
-- **They would touch the bus before the firmware can ask.** The board's devicetree has the bus and the sensors, because one image runs on every card, and a Zephyr driver sets its chip up before `main`. On a card with no sensors nothing is there to be set up. Zephyr's `zephyr,deferred-init` property leaves it until the firmware calls `device_init`, which it does once it has read `CONTROL.TELEMETRY`.
-- **A chip that is silent as its driver sets it up stays lost.** Zephyr marks a device as initialized whether or not that worked, and refuses to do it a second time. So a sensor that answers later is not seen by its driver, and a power meter that lost its calibration, which the driver writes only then, reads 0 W. So the firmware notices which drivers could not set their chips up, and asks those sensors nothing more: they [stay at `FAULT` until the card is reset](#a-sensor-that-does-not-answer).
+⚠️ Two things about Zephyr's drivers, and what the firmware does about them:
+
+- **They would touch the bus before the firmware can ask.** The board's devicetree has the bus and the sensors, because one image runs on every card, and a Zephyr driver sets its chip up before `main`. On a card with no sensors nothing is there to be set up. Zephyr's `zephyr,deferred-init` property leaves it until the firmware calls `device_init`, which it does once it has read `CONTROL.TELEMETRY`. The property is in the firmware's own overlay, a file that adds to the board's devicetree, so that other programs for the board find the sensors ready.
+- **A chip that is silent as its driver sets it up stays lost.** Zephyr marks a device as initialized whether or not that worked, and refuses to do it a second time. So a sensor that answers later is not seen by its driver, and a power meter that lost its calibration, which the driver writes only then, reads 0 W. So the firmware notices which drivers could not set their chips up, and believes nothing that those sensors say later: they [stay at `FAULT` until the card is reset](#a-sensor-that-does-not-answer).
 
 ## What the kernel's driver has to do
 
@@ -330,7 +332,7 @@ Each piece builds and is tested without the next.
 | 1 | **The contract, the words and the hardware**: this page agreed; ✅ the registers in `regs/`, the frontend's second page, the bus with 🎭 its two kinds of sensor on the card, for `telemetry=True`, and the [new words in the messages](#the-new-words-in-the-messages) | What each side may read and write in the page, that a reset clears it and a death does not; and that Zephyr's own `lm75` and `ina2xx` drivers read the sensors, which says that they answer as such chips do |
 | 2 | ✅ **The stand-in**, and the suite both firmwares are held to | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do): crossings, the hysteresis, a sensor that is silent, a stuck bus, a limit out of range, runs stopped and refused |
 | 3 | ✅ **The runtime** | `card.telemetry()`, `card.set_warning()`, `sp.CardTooHot`, limits that come back after a reset, a model on four cards when one is too hot |
-| 4 | **The Zephyr firmware** | The same suite again; and that a load, a run and an abort take no longer while the bus is stuck |
+| 4 | ✅ **The Zephyr firmware** | The same suite again; that a load, a run and an abort take no longer while the bus is stuck; and that neither a card with a request always waiting nor one that is long at a single request takes a sensor to be silent |
 | 5 | ✅ **The kernel's driver** | In the QEMU guest: each file, a limit written and read back, `ENODATA` while the card is down, limits set again after a death, the log's lines, an alarm that wakes a program |
 | 6 | 🧪 **The lab** | A card warmed up a degree at a time under a user's runs, on stand-ins and then with 🐧 Linux's `hwmon` files beside it |
 

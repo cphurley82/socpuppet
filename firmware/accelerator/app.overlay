@@ -1,0 +1,28 @@
+/*
+ * The card's I2C bus and its sensors wait for the firmware to start them.
+ *
+ * The board's devicetree has them, because one image runs on every card, and
+ * only some cards have them. Zephyr starts each device before main() unless it
+ * is told to leave it. sensors.c starts these, once it knows that they are
+ * there.
+ */
+
+&card_i2c {
+	zephyr,deferred-init;
+};
+
+&card_i2c_40 {
+	zephyr,deferred-init;
+};
+
+&card_i2c_48 {
+	zephyr,deferred-init;
+};
+
+&card_i2c_49 {
+	zephyr,deferred-init;
+};
+
+&card_i2c_4a {
+	zephyr,deferred-init;
+};

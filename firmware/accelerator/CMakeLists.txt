@@ -12,4 +12,5 @@ target_sources(app PRIVATE
   src/main.c
   src/programs.c
   src/runs.c
+  src/sensors.c
   src/watchdog.c)

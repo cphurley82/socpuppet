@@ -363,7 +363,7 @@ The words are at the same places on both sides, and each word is written by one 
 - **A reset of the card clears the page.** Disabling the card does not: a card is as warm without a host as with one.
 - **A card that has died keeps it**, with the last readings in it, since nothing its CPU writes is heard any more.
 
-🎭 The stand-in for the card's firmware fills the page in. 🚧 The Zephyr firmware does not yet, so the host of a card that runs it reads zeros there: no sensors.
+The card's firmware fills the page in, be it the Zephyr firmware or 🎭 its stand-in. With firmware from before there were sensors the host reads zeros there: no sensors.
 
 #### The telemetry page's registers
 

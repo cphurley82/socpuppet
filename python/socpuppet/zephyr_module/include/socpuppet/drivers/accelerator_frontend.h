@@ -221,6 +221,25 @@ uint32_t accelerator_frontend_response_tail(const struct device *dev, uint32_t c
 void accelerator_frontend_set_response_tail(const struct device *dev, uint32_t channel,
 					    uint32_t tail);
 
+/*
+ * Whether the card has sensors, and with them a telemetry page, as the board made
+ * it: the registers of <socpuppet/regs/accelerator_telemetry.h>, which the host
+ * reads. Only on a card that has one may the next three be called.
+ */
+bool accelerator_frontend_has_telemetry(const struct device *dev);
+
+/* The word at `offset` of the telemetry page. */
+uint32_t accelerator_frontend_get_telemetry(const struct device *dev, uint32_t offset);
+void accelerator_frontend_set_telemetry(const struct device *dev, uint32_t offset, uint32_t value);
+
+/*
+ * Whether the host has asked for a warning limit since this was last called: it
+ * has written the WARNING_ASKED of a sensor. Those are to be read after this, and
+ * not before. accelerator_frontend_wait() returns for it, with the control
+ * channel's bit.
+ */
+bool accelerator_frontend_warning_was_asked(const struct device *dev);
+
 /* Whether the card reports its errors, as the board made it. */
 bool accelerator_frontend_reports_errors(const struct device *dev);
 

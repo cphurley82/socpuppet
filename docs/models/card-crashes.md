@@ -264,7 +264,7 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 | A response's `STATUS` | ✅ `CRASHED` | 18: the workload has crashed |
 | Its `DETAIL` | ✅ `NOT_STARTED`, `UNKNOWN_STEP` | of a `CRASHED`, where it is no step: the request was refused for a crash before it; or the engine could not say |
 | The identity's `ENGINES`, at `0x3C` | ✅ `RETIRED` | bits 23 to 16: how many engines are not used any more |
-| The identity's `INTERFACE_VERSION` | ✅ `EIGHTH` | 8. The Zephyr firmware says it. 🎭 The stand-in for that did, until it looked after [the card's sensors](card-telemetry.md) as well: it says `NINTH` now |
+| The identity's `INTERFACE_VERSION` | ✅ `EIGHTH` | 8. Both firmwares did, until they looked after [the card's sensors](card-telemetry.md) as well: they say `NINTH` now |
 | An error's record | ✅ `CRASH`, `DUMP` | [as above](#what-the-card-says) |
 | The host's `EVENT_CONTROL` | ✅ `DUMP_ROOM` | bit 1: there are 64 KiB for a dump after the ring's last slot, and they are the card's to write. Writing a one sets it, and a zero does nothing |
 | The card's side of it, `EVENT_STATUS` | ✅ `DUMP_ROOM` | bit 8, read only: the same bit |

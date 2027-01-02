@@ -8,8 +8,7 @@ the host: a `ChannelHost` each data channel, an `EventHost` the errors, and a
 `TelemetryHost` the page.
 
 Every test runs with each kind of card whose firmware looks at its sensors
-(card_kinds.py). 🚧 Those are the two that 🎭 the stand-in plays: the Zephyr
-firmware is held to this too once it does.
+(card_kinds.py).
 """
 
 import itertools

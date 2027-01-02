@@ -50,6 +50,9 @@ struct run {
 	/* Whether the card's link went down under it. It fails by that, though
 	 * the link may be up again. */
 	bool is_cut_off;
+	/* Whether the card got too hot under it. It fails by that, though the
+	 * card may have cooled since. */
+	bool is_too_hot;
 	/* What was seen of the engine since. */
 	struct watch watch;
 };
@@ -197,8 +200,9 @@ static bool all_are_activated(void)
 static void refuse(struct response *response, uint32_t status)
 {
 	response->status = status;
-	if (status == ACCELERATOR_RESPONSE_STATUS_CRASHED) {
-		/* No step: that a run crashed at step 0 would look the same. */
+	if (status == ACCELERATOR_RESPONSE_STATUS_CRASHED ||
+	    status == ACCELERATOR_RESPONSE_STATUS_TOO_HOT) {
+		/* No step: a run that ended so at step 0 would look the same. */
 		response->detail = ACCELERATOR_RESPONSE_DETAIL_NOT_STARTED;
 	}
 }
@@ -346,6 +350,9 @@ static uint32_t what_hit(const struct run *run)
 	if (run->is_cut_off) {
 		return ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
 	}
+	if (run->is_too_hot) {
+		return ACCELERATOR_RESPONSE_STATUS_TOO_HOT;
+	}
 	return ACCELERATOR_RESPONSE_STATUS_OK;
 }
 
@@ -356,9 +363,9 @@ static uint32_t what_hit(const struct run *run)
  * A step that waits waits as long as its peers take, so the firmware has
  * no patience of its own. The reasons are that the program's memory has an
  * error that could not be put right, that the card's link goes down meanwhile
- * and the program uses it, and that the host asks, by aborting the channel's
- * runs or by disabling the channel. A channel that was disabled has its run
- * aborted, and nobody reads the answer.
+ * and the program uses it, that the card gets too hot, and that the host asks, by aborting the
+ * channel's runs or by disabling the channel. A channel that was disabled has its run aborted, and
+ * nobody reads the answer.
  */
 static void stop_the_run_if_it_is_to(struct engine *engine)
 {
@@ -479,6 +486,30 @@ const struct work *runs_cut_off(bool is_up)
 			continue;
 		}
 		run->is_cut_off = true;
+		if (lowest == NULL) {
+			lowest = &run->work;
+		}
+	}
+	return lowest;
+}
+
+const struct work *runs_fail_by_the_heat(void)
+{
+	const struct work *lowest = NULL;
+
+	for (uint32_t i = 0; i < engine_count; i++) {
+		struct run *run = &engines[i].run;
+		struct tensor_engine_word word;
+
+		if (!has_a_run(&engines[i])) {
+			continue;
+		}
+		/* One that its engine has finished is well. */
+		tensor_engine_ask(engines[i].device, &word);
+		if ((word.status & TENSOR_ENGINE_STATUS_BUSY) == 0) {
+			continue;
+		}
+		run->is_too_hot = true;
 		if (lowest == NULL) {
 			lowest = &run->work;
 		}
@@ -677,6 +708,14 @@ enum answer runs_execute(uint32_t channel, const struct request *request, struct
 	if (engine == NULL && all_are_activated()) {
 		/* It would wait for something that may never come. */
 		response->status = ACCELERATOR_RESPONSE_STATUS_NO_ENGINE;
+		return ANSWERED;
+	}
+	if (!sensors_have_looked()) {
+		/* It may have been reset while it was too hot. */
+		return HAS_TO_WAIT;
+	}
+	if (sensors_say_it_is_too_hot()) {
+		refuse(response, ACCELERATOR_RESPONSE_STATUS_TOO_HOT);
 		return ANSWERED;
 	}
 	if (engine == NULL || has_a_run(engine)) {

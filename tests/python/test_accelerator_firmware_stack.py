@@ -1,8 +1,8 @@
 """How much of its stack the card's real firmware uses.
 
-The thread that answers requests has two kilobytes. Nothing on it may have a
-part for each of the card's engines, channels or programs
-(firmware/accelerator/README.md).
+The thread that answers requests has two kilobytes, and the one that asks the
+sensors has one. Nothing on them may have a part for each of the card's engines,
+channels or programs (firmware/accelerator/README.md).
 💡 A test fills the stack with a byte before the card starts, as Zephyr does
 when it is asked to, and sees how much of it is as it was in the end.
 """
@@ -30,6 +30,8 @@ from tensor_engines import STAND_IN
 
 pytestmark = pytest.mark.platform
 
+#: Each thread's stack, by its name in the firmware.
+THE_LOOPS, THE_SENSORS = "z_main_stack", "asking_stack"
 #: What is in the stack before the firmware has used any of it.
 UNUSED = 0xAA
 #: The lowest word of a stack is Zephyr's, to notice one that overflows.
@@ -54,6 +56,12 @@ def runs_that_are_stopped_after_an_error(events, channel, placed):
     while not (yield from events.take_records()):
         yield sp.wait(sp.us(1))
     yield from channel.abort(runs[-1])
+    return (yield from statuses_of(runs, channel))
+
+
+def statuses_of(runs, channel):
+    """Wait for the answer to each of `runs`, of which a ring has not room for
+    all. Returns their statuses."""
     statuses = []
     while len(statuses) < len(runs):
         statuses += [
@@ -73,12 +81,13 @@ def used_of(stack):
 @pytest.fixture
 def stack_after(firmware):
     """Runs `steps(events, channel, placed)` as the host of a card with every
-    engine there can be. Returns what they return, and how much of the stack
-    the firmware has used by then, from 0 to 1."""
+    engine there can be, and with sensors if it has `telemetry`. Returns what
+    they return, and how much of `stack` the firmware has used by then, from 0
+    to 1."""
 
-    def run(steps):
+    def run(steps, *, telemetry=False, stack=THE_LOOPS):
         programs = programs_of(ZEPHYR, firmware)
-        place = place_in(firmware(FIRMWARE), "z_main_stack")
+        place = place_in(firmware(FIRMWARE), stack)
         returned = []
 
         def host():
@@ -96,6 +105,7 @@ def stack_after(firmware):
             channels=1,
             engines=MOST_ENGINES,
             errors=True,
+            telemetry=telemetry,
             **engines_that_fail(STAND_IN),
         )
         cpu = board.card.cpu.socket
@@ -136,4 +146,33 @@ class TestTheStackWhenAnEngineCrashesAndItsDumpIsWritten:
         dump, used = stack_after(a_crash_with_a_dump)
 
         assert dump > 0
+        assert 0 < used <= MOST_USED
+
+
+def a_run_on_every_engine_that_is_stopped_by_the_heat(events, channel, placed):
+    """Have a run on each engine at once, and have the card get too hot.
+    Returns their statuses. A sensor falls silent after that, and has a
+    fault."""
+    yield from events.enable()
+    yield from channel.enable()
+    runs = yield from start_on_activations(
+        channel, MOST_ENGINES, waiting_for_a_word(1), bytes(FLOAT)
+    )
+    placed.sensors.engines.celsius = 110.0
+    statuses = yield from statuses_of(runs, channel)
+    placed.sensors.power.answers = False
+    yield from events.wait_for_errors(3)
+    return statuses
+
+
+class TestTheStacksWhenTheCardGetsTooHotAndASensorFallsSilent:
+    @pytest.mark.parametrize("stack", [THE_LOOPS, THE_SENSORS])
+    def test_are_never_more_than_half_full(self, stack_after, stack):
+        statuses, used = stack_after(
+            a_run_on_every_engine_that_is_stopped_by_the_heat,
+            telemetry=True,
+            stack=stack,
+        )
+
+        assert statuses == [accelerator_response.STATUS_TOO_HOT] * MOST_ENGINES
         assert 0 < used <= MOST_USED

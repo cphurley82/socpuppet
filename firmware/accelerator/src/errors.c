@@ -6,9 +6,10 @@
  * errors, that another card has not got. So on any other card nothing here
  * touches them. The link is every card's.
  *
- * What goes wrong comes from four places. The memory's log and the scale-up
+ * What goes wrong comes from five places. The memory's log and the scale-up
  * link are looked at here. The tensor engine's faults are found where its runs
- * are looked at, in runs.c. And the firmware's own are its crashes.
+ * are looked at, in runs.c. What a sensor says is held against its limits in
+ * sensors.c. And the firmware's own are its crashes.
  *
  * Wherever it comes from, report() has the frontend count it, and
  * then puts a record of it in the event ring, which is the host's, in the
@@ -40,6 +41,7 @@ BUILD_ASSERT(ACCELERATOR_EVENT_SOURCE_MEMORY == ACCELERATOR_FRONTEND_REPORT_SOUR
 BUILD_ASSERT(ACCELERATOR_EVENT_SOURCE_LINK == ACCELERATOR_FRONTEND_REPORT_SOURCE_LINK);
 BUILD_ASSERT(ACCELERATOR_EVENT_SOURCE_ENGINE == ACCELERATOR_FRONTEND_REPORT_SOURCE_ENGINE);
 BUILD_ASSERT(ACCELERATOR_EVENT_SOURCE_FIRMWARE == ACCELERATOR_FRONTEND_REPORT_SOURCE_FIRMWARE);
+BUILD_ASSERT(ACCELERATOR_EVENT_SOURCE_SENSOR == ACCELERATOR_FRONTEND_REPORT_SOURCE_SENSOR);
 BUILD_ASSERT(ACCELERATOR_EVENT_SEVERITY_CORRECTED ==
 	     ACCELERATOR_FRONTEND_REPORT_SEVERITY_CORRECTED);
 BUILD_ASSERT(ACCELERATOR_EVENT_SEVERITY_CONTAINED ==
@@ -178,6 +180,8 @@ struct error {
 	 * ACCELERATOR_EVENT_ENGINE_CRASH_*, if it has. */
 	uint32_t engine;
 	uint32_t engine_crash;
+	/* What the sensor said that it arose in, if it did in one. */
+	uint32_t reading;
 	/* The crash whose dump goes with it, if it is that of one. */
 	const struct crash *dump_of;
 };
@@ -223,6 +227,9 @@ static bool report_error(const struct error *error)
 		/* Not before, since it has the error's number in it. */
 		dump = dump_finish(error->dump_of, sequence);
 		put_word(at, ACCELERATOR_EVENT_DUMP, dump);
+	} else {
+		/* It is the same word. */
+		put_word(at, ACCELERATOR_EVENT_READING, error->reading);
 	}
 
 	bool is_recorded = post_the_record(dump != 0);
@@ -357,6 +364,24 @@ void errors_report_a_retirement(uint32_t number, bool was_the_last)
 		.where = ACCELERATOR_EVENT_WHERE_UNKNOWN,
 		.engine = number,
 		.engine_crash = ACCELERATOR_EVENT_ENGINE_CRASH_RETIRED,
+	};
+
+	(void)report_error(&error);
+}
+
+void errors_report_a_sensor(uint32_t number, uint32_t severity, uint32_t reading,
+			    const struct work *hit)
+{
+	if (!reporting) {
+		return;
+	}
+	const struct error error = {
+		.source = ACCELERATOR_EVENT_SOURCE_SENSOR,
+		.severity = severity,
+		.where = number,
+		.hit = hit,
+		.engine = hit != NULL ? hit->engine : 0,
+		.reading = reading,
 	};
 
 	(void)report_error(&error);
