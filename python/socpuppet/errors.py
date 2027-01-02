@@ -40,6 +40,33 @@ class CardMemoryError(AcceleratorError):
     """
 
 
+class CardTooHot(AcceleratorError):
+    """The card is past one of its own limits, and does no runs until it cools.
+
+    🎓 A card saves itself: nobody on the host can switch that off. Its
+    programs and activations stay as they are, and it says how hot it is
+    (`Card.telemetry`). Run it again once it has cooled, which the runtime
+    leaves to you: how long to wait is yours to say. The message says what else
+    to see to (docs/models/card-telemetry.md).
+    """
+
+    @property
+    def was_refused(self) -> bool:
+        """Whether nothing was done, since the card was too hot already.
+
+        False for a run that was under way as the card passed its limit.
+        """
+        return self.detail == accelerator_response.DETAIL_NOT_STARTED
+
+    @property
+    def step(self) -> int | None:
+        """The step that the run was stopped at, counted from 0.
+
+        None if it `was_refused`.
+        """
+        return None if self.was_refused else self.detail
+
+
 class WorkloadCrashed(AcceleratorError):
     """The engine that a program was on crashed, and its workload with it.
 

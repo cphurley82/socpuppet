@@ -60,6 +60,7 @@ from socpuppet.accelerator_host import (
 from socpuppet.accelerator_program import Program, Tensor
 from socpuppet.errors import (
     AcceleratorError,
+    CardTooHot,
     CardWasReset,
     CollectiveError,
     FabricNotReady,
@@ -598,8 +599,11 @@ def how_it_ended(outcome: Outcome) -> str:
 
     That is "finished", "ended ABORTED at step 3", "was lost to a reset of
     its card", or "was lost as its card died" and what the card died of. Of a
-    crash there may be no step to say.
+    crash there may be no step to say, and a card that is too hot may have
+    refused the run.
     """
+    if isinstance(outcome, CardTooHot) and outcome.was_refused:
+        return "was refused, its card being too hot"
     if isinstance(outcome, WorkloadCrashed) and outcome.step is None:
         return (
             "was refused, for a crash before it"

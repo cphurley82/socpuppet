@@ -249,8 +249,6 @@ socpuppet_accel 0000:00:04.0: error 3: SENSOR CORRECTED, memory does not answer
 
 ## 🧵 From Python
 
-✅ `card.telemetry()` and `card.set_warning()` are built. 🚧 The rest is a sketch, of names that do not exist yet:
-
 ```text
 board = accelerator(host=host, firmware=..., errors=True, telemetry=True)
 board.card.sensors.engines.celsius = 91.5             # 🎭 what the sensor will say
@@ -276,6 +274,7 @@ except sp.CardTooHot:                                 # an sp.AcceleratorError
 - ✅ **`card.set_warning(sensor, limit)`** returns once the limit is in force. A limit that makes no sense becomes the nearest one that does, and that is what it returns. To have the card's own back, ask for what `telemetry()` said before.
 - ✅ **The runtime does the driver's part** where it works the card's registers itself. Whoever reset the card, and whatever it died of, the runtime writes the limits again before it enables it, so no run starts without them. It writes one for every sensor: of one that it was not asked to change it asks for the card's own, since a program that was there before and was killed may have left a limit behind. They last as long as the program has the card.
 - 🚧 **Under Linux** `card.telemetry()` will read [hwmon's files](#what-the-kernels-driver-has-to-do), so that it works for any user, and `card.set_warning()` will write them, which takes root. Until then each raises `sp.NoTelemetry`.
+- ✅ **`sp.CardTooHot`** has `was_refused`, for a run that the card did nothing of, and `step`, where one that was under way was stopped.
 - **The runtime does not run a job again by itself** once the card has cooled. How long to wait is the user's to say.
 
 ## What it leaves out

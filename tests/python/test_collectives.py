@@ -1284,3 +1284,25 @@ class TestWhenTheEngineOfACardsRunCrashed:
         )
 
         assert how_it_ended(crash) == said
+
+
+class TestWhenTheCardOfARunIsTooHot:
+    @pytest.mark.parametrize(
+        ("detail", "said"),
+        [
+            pytest.param(2, "ended TOO_HOT at step 2", id="under way"),
+            pytest.param(
+                accelerator_response.DETAIL_NOT_STARTED,
+                "was refused, its card being too hot",
+                id="before it",
+            ),
+        ],
+    )
+    def test_how_the_run_ended_says_so(self, detail, said):
+        too_hot = sp.CardTooHot(
+            "It is too hot.",
+            status=accelerator_response.STATUS_TOO_HOT,
+            detail=detail,
+        )
+
+        assert how_it_ended(too_hot) == said

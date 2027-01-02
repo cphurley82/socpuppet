@@ -52,6 +52,7 @@ from socpuppet.errors import (
     AcceleratorError,
     CardBootError,
     CardMemoryError,
+    CardTooHot,
     CardWasReset,
     ChannelLost,
     FabricNotReady,
@@ -708,7 +709,8 @@ class CardUser(abc.ABC):
         ⚠️ Raises CardWasReset if the card was reset before the run
         answered, or died: it never will. Raises CardMemoryError if the
         program's memory on the card went bad: load the program again. Raises
-        WorkloadCrashed if the engine it was on crashed, or had before.
+        WorkloadCrashed if the engine it was on crashed, or had before. Raises
+        CardTooHot if the card is too hot for it: run it again later.
         """
         self._refuse_anothers(job)
         try:
@@ -1489,6 +1491,28 @@ def _how_it_crashed(opcode: int, response: Response) -> str:
     )
 
 
+def _how_it_got_too_hot(response: Response) -> str:
+    """What a card's TOO_HOT means for a run, and what to do."""
+    what_then = (
+        "Every program and activation is still there, so run it again once "
+        "the card has cooled: its telemetry() says how hot it is, and past "
+        "which limits. But if it works together with programs on other cards, "
+        "load them all again first, this one too: what each has counted of "
+        "the others' steps is no longer right."
+    )
+    if response.detail == accelerator_response.DETAIL_NOT_STARTED:
+        return (
+            f"The accelerator card refused run {response.id}, and did none of "
+            f"it: it is too hot (TOO_HOT). {what_then}"
+        )
+    return (
+        f"The accelerator card stopped run {response.id} at step "
+        f"{response.detail}, because it is too hot (TOO_HOT). {what_then} And "
+        "what the program keeps in the card's memory from run to run may be "
+        "half written, so put that back."
+    )
+
+
 def _check(opcode: int, response: Response) -> None:
     """Raise AcceleratorError if the card did not do as it was asked."""
     if response.status != accelerator_response.STATUS_OK:
@@ -1507,6 +1531,12 @@ def refusal_of(opcode: int, response: Response) -> AcceleratorError:
             "the program it names had an error that could not be corrected, "
             "so the card will not run it again. Load the program again, which "
             "writes its memory afresh, and unload this one.",
+            status=response.status,
+            detail=response.detail,
+        )
+    if response.status == accelerator_response.STATUS_TOO_HOT:
+        return CardTooHot(
+            _how_it_got_too_hot(response),
             status=response.status,
             detail=response.detail,
         )

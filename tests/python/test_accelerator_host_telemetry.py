@@ -18,7 +18,13 @@ from card_kinds import (
     STAND_IN,
     programs_of,
 )
-from crashing_cards import LONG_ENOUGH, OPERATIONS_THAT_FAIL_TOO, PATIENCE
+from card_programs import FLOAT, adding, waiting_for_nobody
+from crashing_cards import (
+    LONG_ENOUGH,
+    OPERATIONS_THAT_FAIL_TOO,
+    PATIENCE,
+    a_float,
+)
 from old_card import firmware_that_speaks
 from scripts import going_on, play, with_a_say
 from socpuppet.accelerator_host import (
@@ -432,6 +438,67 @@ class TestAWarningLimitThatTheHostSets:
         assert on_a_card(steps) == 80.0
 
 
+class TestWhenTheCardIsTooHot:
+    @pytest.fixture(params=["the card", "a channel"])
+    def user_of(self, request):
+        """Steps that give a user of the card: the card's own, or another."""
+
+        def user_of(rig):
+            if request.param == "the card":
+                return rig.card
+            return (yield from rig.card.open_channel())
+
+        return user_of
+
+    def test_a_run_under_way_ends_at_the_step_it_had_got_to(
+        self, on_a_card, user_of
+    ):
+        def steps(rig):
+            user = yield from user_of(rig)
+            handle = yield from user.load(waiting_for_nobody(at_step=2))
+            # Before that no run begins.
+            yield from rig.page.wait_until_it_has_looked(1)
+            job = yield from user.execute(handle, bytes(16), 16)
+            yield sp.wait(LONG_ENOUGH)
+            rig.sensors.engines.celsius = 100.0
+            return (yield from failure_of(user.wait(job)))
+
+        failure = on_a_card(steps)
+
+        assert (failure.step, failure.was_refused) == (2, False)
+        assert "stopped" in str(failure)
+
+    def test_a_run_that_comes_then_is_refused(self, on_a_card, user_of):
+        def steps(rig):
+            user = yield from user_of(rig)
+            handle = yield from user.load(adding(1))
+            rig.sensors.engines.celsius = 100.0
+            yield from rig.page.wait_for_looks()
+            return (yield from failure_of(user.run(handle, a_float(1), FLOAT)))
+
+        failure = on_a_card(steps)
+
+        assert (failure.step, failure.was_refused) == (None, True)
+        assert "refused" in str(failure)
+
+    def test_what_was_loaded_runs_again_once_it_has_cooled(
+        self, on_a_card, user_of
+    ):
+        def steps(rig):
+            user = yield from user_of(rig)
+            handle = yield from user.load(adding(1))
+            running = yield from user.activate(handle)
+            rig.sensors.engines.celsius = 100.0
+            yield from rig.page.wait_for_looks()
+            yield from failure_of(user.run(running, a_float(1), FLOAT))
+            rig.sensors.engines.celsius = 95.0
+            while (yield from rig.card.telemetry()).engines.past_critical:
+                yield sp.wait(LONG_ENOUGH)
+            return (yield from user.run(running, a_float(1), FLOAT))
+
+        assert on_a_card(steps) == a_float(2)
+
+
 class TestACardWithNoTelemetry:
     def test_has_no_limits_to_set(self, on_a_card):
         def steps(rig):
@@ -540,6 +607,13 @@ class TestTheErrorsOfASensor:
             "error 3: SENSOR CORRECTED, card at 80.0 W, its warning limit is "
             "75.0 W",
         ]
+
+
+def failure_of(steps):
+    """The CardTooHot that `steps` raise."""
+    with pytest.raises(sp.CardTooHot) as failure:
+        yield from steps
+    return failure.value
 
 
 def a_temperature(celsius, *, warning, critical):
