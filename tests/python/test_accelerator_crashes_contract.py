@@ -17,6 +17,7 @@ import pytest
 import socpuppet as sp
 from card_programs import FLOAT, adding, exporting, of_steps, waiting_for_a_word
 from crashing_cards import (
+    A_BEATS_ROUND,
     A_HANG,
     A_LOT_OF_STEPS,
     CRASHED,
@@ -62,6 +63,7 @@ DEAF = accelerator_event.ENGINE_CRASH_DEAF
 TRAPPED = accelerator_event.ENGINE_CRASH_TRAPPED
 NONSENSE = accelerator_event.ENGINE_CRASH_NONSENSE
 RETIRED = accelerator_event.ENGINE_CRASH_RETIRED
+A_MEGABYTE = 1024 * 1024
 #: How each failure is told, and the step that the card says it was at.
 REASONS = [
     pytest.param(sp.EngineFailure.HUNG, HUNG, CRASHES_AT, id="hung"),
@@ -203,6 +205,31 @@ class TestAnEngineThatHangs:
         # One each 10 ms of the hang, but for the time that each takes.
         assert done >= 9
         assert response.status == CRASHED
+
+    def test_has_all_of_the_100_ms_again_after_the_firmware_was_held_up_for_long(
+        self, on_a_card
+    ):
+        def steps(rig):
+            hangs = crashing(sp.EngineFailure.HUNG)
+            activation = yield from activated(rig.eggs, hangs)
+            yield from rig.eggs.start(activation.handle, a_float(1), id_=3)
+            yield sp.wait(LONG_ENOUGH)
+            started = yield sp.now()
+            # The firmware looks at no engine while it goes through the steps
+            # and clears what is exported.
+            image = of_steps(A_LOT_OF_STEPS, exports=4 * A_MEGABYTE)
+            yield from load_a_big_one(rig.spam, image, id_=1)
+            looks_again = yield sp.now()
+            crash = yield from rig.eggs.next_response()
+            return looks_again - started, (yield sp.now()) - looks_again, crash
+
+        held_up_for, took, crash = on_a_card(steps, each_takes=sp.us(25))
+
+        # ⚠️ Or a look says what it says on any day.
+        assert held_up_for > A_BEATS_ROUND
+        # A well engine could have looked the same, so the wait starts anew.
+        assert took > A_HANG - LONG_ENOUGH
+        assert crash.status == CRASHED
 
 
 class TestARunThatIsNoCrash:

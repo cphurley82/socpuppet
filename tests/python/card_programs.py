@@ -59,9 +59,12 @@ def exporting(length=16):
     return program
 
 
-def of_steps(count):
-    """The image of a program of `count` steps."""
+def of_steps(count, *, exports=0):
+    """The image of a program of `count` steps, which `exports` so many bytes
+    of its memory."""
     program = sp.Program()
+    if exports:
+        program.export(exports)
     x = program.input(16)
     for _ in range(count):
         program.step(tensor_operations.RELU, [x], x)

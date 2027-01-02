@@ -73,6 +73,8 @@ LONG_ENOUGH = sp.ms(1)
 #: most that a firmware takes to see it after that.
 A_HANG = sp.ms(100)
 SOON_AFTER = sp.ms(5)
+#: How soon an engine's sign of life may come round to where it was.
+A_BEATS_ROUND = sp.ms(200)
 #: How much later than alone another user's answer may come beside a workload
 #: that crashes: it may have to wait for a piece of a dump, and for what else is
 #: done of a crash in one go.
