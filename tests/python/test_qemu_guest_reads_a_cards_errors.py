@@ -270,14 +270,15 @@ def late_with_its_records():
     return with_a_say(scripted_firmware().script, say)
 
 
-def with_words_in_its_records(*words):
+def with_words_in_its_records(*words, firmware_of=scripted_firmware):
     """🎭 A script for a card's CPU: the stand-in's, whose first record of an
     error has the first of `words` in place of its own, by where they go in it,
-    and so on."""
+    and so on. `firmware_of` makes the stand-in, afresh each time the card
+    starts."""
 
     def script():
         records = iter(words)
-        firmware = scripted_firmware()
+        firmware = firmware_of()
         # Where it puts a record together. It writes other things as long.
         a_record = firmware._own + _EVENT_AT
         steps = firmware.script()

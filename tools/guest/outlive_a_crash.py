@@ -52,8 +52,10 @@ from socpuppet.tensor_operations import ADD, RELU
 #: The kernel's collector, which has a folder for each dump.
 COLLECTOR = Path("/sys/class/devcoredump")
 #: Two operations that only this card's engines have: each is a copy, but for
-#: thirteen, which the first traps at and the second hangs at.
-TRAPS, HANGS = 0x100, 0x101
+#: thirteen, which the first traps at and the second hangs at. The third traps,
+#: and its engine is past mending from then on. The last has its engine say what
+#: cannot be.
+TRAPS, HANGS, BREAKS, TALKS_NONSENSE = 0x100, 0x101, 0x102, 0x103
 THIRTEEN, TWO, FOUR_IN_ALL = floats(13), floats(2), floats(4)
 EGGS = b"eggs" * 1024
 #: How often spam's workload crashes beside eggs's, each time: any number will
@@ -281,6 +283,37 @@ def too_long() -> None:
     throw_it_away()
 
 
+def past_mending() -> None:
+    """Have a crash of an engine that no reset mends."""
+    with users(1) as (spam,):
+        workload = spam.activates(doubling(BREAKS))
+        before, counted = the_log(), count("engine_contained")
+        run(spam, workload, THIRTEEN)
+        say("past mending", *new_in_the_log(before, at_least=2))
+        say("past mending, counted", str(count("engine_contained") - counted))
+        restart(spam, workload)
+        say("past mending, once restarted", is_right(spam, workload))
+    throw_it_away()
+
+
+def who_knows_where() -> None:
+    """Have a crash at a step that the engine cannot say."""
+    with users(1) as (spam,):
+        workload = spam.activates(doubling(TALKS_NONSENSE))
+        say("who knows where", *crash(spam, workload))
+    throw_it_away()
+
+
+def a_dump_from_nowhere() -> None:
+    """Have a crash whose record has a dump, on a card given no room for one."""
+    with users(1) as (spam,):
+        say("from nowhere, its room", gives_room())
+        say("from nowhere", *crash(spam, spam.activates(doubling(TRAPS))))
+        # The driver hands a dump over after it has logged the crash.
+        has_one = wait_until(lambda: bool(the_dumps()))
+        say("from nowhere, the collector has", "one" if has_one else "none")
+
+
 def by_what_it_speaks() -> None:
     """Have a crash on a card from before there were dumps, and bring newer.
 
@@ -305,6 +338,9 @@ SCENES: dict[str, Callable[[], None]] = {
     "after_resets": after_resets,
     "beside_a_neighbour": beside_a_neighbour,
     "too_long": too_long,
+    "past_mending": past_mending,
+    "who_knows_where": who_knows_where,
+    "a_dump_from_nowhere": a_dump_from_nowhere,
     "by_what_it_speaks": by_what_it_speaks,
 }
 

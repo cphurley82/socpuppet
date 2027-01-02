@@ -40,8 +40,8 @@ pytestmark = [pytestmark, pytest.mark.long]
 
 OUTLIVES_A_CRASH = REPO / "tools" / "guest" / "outlive_a_crash.py"
 OF_THE_CRASH = "guest: crash: "
-#: What the program's operations are, which are its own `TRAPS` and `HANGS`.
-TRAPS, HANGS = 0x100, 0x101
+#: What the program's operations are, which are its own of these names.
+TRAPS, HANGS, BREAKS, TALKS_NONSENSE = 0x100, 0x101, 0x102, 0x103
 THIRTEEN = struct.pack("<f", 13)
 #: How many steps its program has, and which is the one that crashes.
 STEPS = 3
@@ -56,6 +56,15 @@ def a_copy_unless_it_is_thirteen(failure, operands, _parameters):
 def what_the_guest_says(*scenes, channels=CHANNELS, script=None):
     """The `scenes` of a card with two engines, some of whose programs
     crash."""
+
+    def breaks(operands, parameters):
+        # Its workload is the card's first, and so on the first engine.
+        if bytes(operands[0]) == THIRTEEN:
+            board.card.engines[0].broken = True
+        return a_copy_unless_it_is_thirteen(
+            sp.EngineFailure.TRAPPED, operands, parameters
+        )
+
     board = a_card_that_fails(
         THE_STAND_IN,
         None,
@@ -67,6 +76,10 @@ def what_the_guest_says(*scenes, channels=CHANNELS, script=None):
                 a_copy_unless_it_is_thirteen, sp.EngineFailure.TRAPPED
             ),
             HANGS: partial(a_copy_unless_it_is_thirteen, sp.EngineFailure.HUNG),
+            BREAKS: breaks,
+            TALKS_NONSENSE: partial(
+                a_copy_unless_it_is_thirteen, sp.EngineFailure.NONSENSE
+            ),
         },
     )
     return the_scenes(
@@ -234,6 +247,60 @@ class TestWhenACardSaysItsDumpIsLongerThanThereIsRoomFor:
             f"{ROOM}"
         )
         assert scenes["too long, its file"] == [str(ROOM)]
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenTheEngineThatCrashedIsPastMending:
+    @pytest.fixture(scope="class")
+    def scenes(self):
+        return what_the_guest_says("past_mending")
+
+    def test_the_log_says_that_it_is_used_no_more(self, scenes):
+        [crash, retired] = scenes["past mending"]
+
+        assert "engine 0 trapped at step 1" in crash
+        assert retired == (
+            "error 2: ENGINE CONTAINED, engine 0 did not come back from its "
+            "reset, and is used no more"
+        )
+
+    def test_it_is_counted_as_another_error(self, scenes):
+        assert scenes["past mending, counted"] == ["2"]
+
+    def test_its_workload_runs_on_another_once_restarted(self, scenes):
+        assert scenes["past mending, once restarted"] == ["right"]
+
+
+@pytest.mark.platform
+class TestWhenTheEngineThatCrashedCannotSayAtWhichStep:
+    def test_the_log_says_that_it_could_not(self):
+        scenes = what_the_guest_says("who_knows_where")
+
+        [line] = scenes["who knows where"]
+        assert re.match(
+            "error 1: ENGINE CONTAINED, engine 0 made no sense at a step it "
+            "could not say, hit channel 1, ",
+            line,
+        )
+
+
+@pytest.mark.platform
+class TestWhenACardThatWasGivenNoRoomSaysThatItHasADump:
+    def test_the_driver_takes_none(self):
+        # What lies where the room would be is no dump of this crash.
+        says_so = with_words_in_its_records(
+            {accelerator_event.DUMP: accelerator_dump.SIZE},
+            firmware_of=lambda: firmware_that_speaks(
+                accelerator_identity.INTERFACE_VERSION_SEVENTH
+            ),
+        )
+        scenes = what_the_guest_says("a_dump_from_nowhere", script=says_so)
+
+        assert scenes["from nowhere, its room"] == ["none"]
+        [line] = scenes["from nowhere"]
+        assert line.startswith("error 1: ENGINE CONTAINED, engine 0 trapped at")
+        assert "dump" not in line
+        assert scenes["from nowhere, the collector has"] == ["none"]
 
 
 @pytest.mark.platform
