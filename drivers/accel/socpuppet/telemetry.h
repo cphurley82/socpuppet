@@ -51,10 +51,9 @@ struct sp_telemetry {
 	/* Guards what is asked, here and in the card. */
 	struct mutex lock;
 	struct sp_sensor_info sensors[SP_SENSORS];
-	/* The card as hwmon has it, once its sensors are found, and what guards
-	 * it: an alarm may go off as the driver lets go of the card.
-	 */
+	/* The card as hwmon has it, once its sensors are found. */
 	struct device *hwmon;
+	/* Guards that: an alarm may go off as the driver lets go of the card. */
 	struct mutex hwmon_lock;
 };
 
